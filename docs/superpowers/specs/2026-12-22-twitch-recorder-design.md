@@ -36,9 +36,11 @@ sidecar-файлы чата (JSONL/SRT/ASS), восстановление пос
   `sessionReducer`, создание offscreen-документа, пересылка команд, запуск
   `chrome.downloads.download` и обработка `chrome.downloads.onChanged`.
 - **Offscreen-документ** (`offscreen.html`, `reasons: ['USER_MEDIA']`) —
-  захват потока вкладки, воспроизведение звука пользователю через
-  `AudioContext`, отрисовка кадров видео + чата на `<canvas>`, `MediaRecorder`,
-  запись чанков в OPFS.
+  захват потока вкладки, отрисовка кадров видео + чата на `<canvas>`,
+  `MediaRecorder`, запись чанков в OPFS. Звук вкладки не воспроизводится
+  пользователю (`AudioContext` не создаётся): Chrome мьютит захваченную
+  вкладку, а аудиодорожка потока пишется в файл. Запись идёт в фоне, пока
+  вкладка открыта: popup можно закрыть, переключиться на другую вкладку.
 - **Content script** (`content.js` на `https://www.twitch.tv/*`) —
   `ChatWatcher`: `MutationObserver` по DOM чата, парсинг новых строк в
   `ChatMessage`, отправка в offscreen.
@@ -48,11 +50,11 @@ sidecar-файлы чата (JSONL/SRT/ASS), восстановление пос
 1. Popup: `tabCapture.getMediaStreamId` → `START` в background.
 2. Background: `sessionReducer` (idle/saved → starting), создать offscreen,
    `CHAT_START` во вкладку, `OFFSCREEN_START` в offscreen.
-3. Offscreen: `getUserMedia` с `chromeMediaSource: "tab"`, возврат звука через
-   `AudioContext`, `video.play()`, canvas размером с видео, `captureStream(30)`
-   + аудиодорожка → `MediaRecorder` (timeslice 2000 мс). Каждый чанк —
-   `ChunkStore.append`. Цикл отрисовки `setInterval` ~33 мс: кадр видео,
-   затем оверлей чата (`layoutOverlay` + `drawOverlay`).
+3. Offscreen: `getUserMedia` с `chromeMediaSource: "tab"` (звук пользователю не
+   возвращается — вкладка заглушена), `video.play()`, canvas размером с видео,
+   `captureStream(30)` + аудиодорожка → `MediaRecorder` (timeslice 2000 мс).
+   Каждый чанк — `ChunkStore.append`. Цикл отрисовки `setInterval` ~33 мс:
+   кадр видео, затем оверлей чата (`layoutOverlay` + `drawOverlay`).
 4. Stop (кнопка или событие `ended` у видеодорожки): `recorder.stop()` →
    дождаться очереди записи чанков → `ChunkStore.finalize()` → blob URL →
    `REC_SAVE_READY`.
@@ -134,6 +136,9 @@ interface ChatMessage {
   offscreen не имеет доступа к `chrome.downloads`, а service worker не может
   создать blob URL; передача URL строкой между ними работает, пока offscreen
   жив.
+- **Звук:** без `AudioContext` — во время записи звук вкладки не слышен
+  пользователю, но пишется в файл (Opus); после остановки звук вкладки
+  возвращается.
 - **Видео 30 fps** (`FPS = 30`), битрейт 6 Мбит/с видео, 128 кбит/с аудио.
 - **Хранение emote-картинок:** `fetch` из offscreen с host permissions на
   `static-cdn.jtvnw.net`, `cdn.7tv.app`, `cdn.betterttv.net`,
@@ -154,6 +159,10 @@ Host permissions: `https://www.twitch.tv/*`,
 ## Известные ограничения
 
 - Качество — как играет плеер; перекодирование, 30 fps.
+- Во время записи звук вкладки не слышен (Chrome мьютит захваченную вкладку),
+  но пишется в файл; после остановки звук возвращается.
+- Запись идёт в фоне, пока вкладка Twitch открыта: popup можно закрыть,
+  переключиться на другую вкладку или свернуть окно.
 - Вкладка должна оставаться открытой; закрытие/уход со страницы завершают
   запись и запускают автосохранение.
 - Реклама и DRM-контент: защищённое содержимое не захватывается.
@@ -162,8 +171,8 @@ Host permissions: `https://www.twitch.tv/*`,
 ## Ручная проверка (E2E)
 
 1. Загрузка `dist/` распакованным расширением в Chrome ≥ 116.
-2. Live-канал Twitch, 1080p: Start → звук слышен, таймер идёт, чат с
-   текстом и emote виден в записи.
+2. Live-канал Twitch, 1080p: Start → звук вкладки не слышен, таймер идёт,
+   в записи виден чат с текстом и emote; после Stop звук вкладки снова слышен.
 3. Stop → файл в `Downloads/twitch/`, воспроизводится со звуком и чатом.
 4. Закрыть вкладку во время записи → файл всё равно сохраняется.
 5. Остановить service worker в `chrome://extensions` во время записи → popup

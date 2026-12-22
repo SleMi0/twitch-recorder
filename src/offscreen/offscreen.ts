@@ -47,7 +47,6 @@ interface Session {
   phase: SessionPhase;
   stream: MediaStream | null;
   outputStream: MediaStream | null;
-  audioContext: AudioContext | null;
   recorder: MediaRecorder | null;
   store: ChunkStore | null;
   drawTimer: ReturnType<typeof setInterval> | null;
@@ -130,11 +129,8 @@ async function cleanupCapture(session: Session): Promise<void> {
     clearInterval(session.drawTimer);
     session.drawTimer = null;
   }
-  if (session.audioContext) {
-    const audioContext = session.audioContext;
-    session.audioContext = null;
-    await audioContext.close().catch(() => {});
-  }
+  // No AudioContext routing: tabCapture keeps the tab muted to the user while
+  // the captured audio track still flows into MediaRecorder.
   if (session.stream) {
     session.stream.getTracks().forEach((t) => t.stop());
     session.stream = null;
@@ -173,7 +169,6 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     phase: 'starting',
     stream: null,
     outputStream: null,
-    audioContext: null,
     recorder: null,
     store: null,
     drawTimer: null,
@@ -206,11 +201,8 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
       }
     };
 
-    const audioContext = new AudioContext();
-    session.audioContext = audioContext;
-    audioContext.createMediaStreamSource(stream).connect(audioContext.destination);
-    void audioContext.resume().catch(() => {});
-
+    // Captured tab audio stays silent for the user (Chrome mutes captured tab
+    // audio); it is recorded through the stream's audio track below.
     videoEl.srcObject = stream;
     await videoEl.play();
     await waitForVideoDimensions(videoEl, sourceVideoTrack);

@@ -118,6 +118,7 @@ interface Setup {
   revokedUrls: string[];
   setEndTrackOnPlay: (v: boolean) => void;
   setStartError: (err: Error | null) => void;
+  audioContextCreated: () => number;
 }
 
 async function setup(): Promise<Setup> {
@@ -182,8 +183,12 @@ async function setup(): Promise<Setup> {
 
   (globalThis as any).MediaStream = FakeStream;
 
+  let audioContextCount = 0;
   class FakeAudioContext {
     destination = {};
+    constructor() {
+      audioContextCount++;
+    }
     createMediaStreamSource() {
       return { connect() {} };
     }
@@ -198,12 +203,14 @@ async function setup(): Promise<Setup> {
     static isTypeSupported = () => true;
     state: 'inactive' | 'recording' = 'inactive';
     options: any;
+    stream: FakeStream;
     ondataavailable: ((e: any) => void) | null = null;
     onerror: ((e: any) => void) | null = null;
     onstop: (() => void) | null = null;
-    constructor(_stream: any, options: any) {
+    constructor(stream: FakeStream, options: any) {
       super();
       this.options = options;
+      this.stream = stream;
       recorders.push(this);
     }
     start() {
@@ -276,6 +283,7 @@ async function setup(): Promise<Setup> {
     setStartError: (err) => {
       startError = err;
     },
+    audioContextCreated: () => audioContextCount,
   };
 }
 
@@ -402,6 +410,20 @@ describe('offscreen recorder lifecycle', () => {
     expect(await h.send({ target: 'offscreen', type: 'OFFSCREEN_DISCARD' })).toEqual({ ok: true });
     expect(h.storage.files.size).toBe(0);
     expect(h.revokedUrls).toContain('blob:fake-2');
+  });
+
+  it('records the captured audio track without playing it back to the user', async () => {
+    const h = await setup();
+    expect(await h.send(startMsg('s1'))).toEqual({ ok: true });
+    expect(h.audioContextCreated()).toBe(0);
+    expect(h.recorders[0].stream.getAudioTracks()).toHaveLength(1);
+    expect(h.storage.files.size).toBe(1);
+    h.recorders[0].emitData('abc');
+    await microtasks();
+    await h.send({ target: 'offscreen', type: 'OFFSCREEN_STOP' });
+    await waitFor(() => h.sent.some((m) => m.type === 'REC_SAVE_READY'));
+    expect(h.sent.find((m) => m.type === 'REC_SAVE_READY')).toMatchObject({ size: 3 });
+    expect(h.audioContextCreated()).toBe(0);
   });
 
   it('removes the OPFS file on SAVE_DONE', async () => {
