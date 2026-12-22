@@ -43,7 +43,49 @@ export function buildPartsFromEmotes(text: string, emotesTag: string): ChatPart[
   return parts;
 }
 
-export function parseIrcLine(line: string, ts: number, nextId: () => string): IrcEvent {
+export type EmoteResolver = (name: string) => string | null;
+
+/** Splits remaining text by whitespace and replaces words known to a third-party emote provider (7TV). */
+export function applyThirdPartyEmotes(parts: ChatPart[], resolveEmote?: EmoteResolver): ChatPart[] {
+  if (!resolveEmote) return parts;
+  const out: ChatPart[] = [];
+  for (const part of parts) {
+    if (part.type !== 'text') {
+      out.push(part);
+      continue;
+    }
+    let textBuffer = '';
+    const flushText = () => {
+      if (textBuffer) {
+        out.push({ type: 'text', text: textBuffer });
+        textBuffer = '';
+      }
+    };
+    for (const token of part.text.split(/(\s+)/)) {
+      if (!token) continue;
+      if (/^\s+$/.test(token)) {
+        textBuffer += token;
+        continue;
+      }
+      const url = resolveEmote(token);
+      if (url) {
+        flushText();
+        out.push({ type: 'emote', alt: token, src: url });
+      } else {
+        textBuffer += token;
+      }
+    }
+    flushText();
+  }
+  return out;
+}
+
+export function parseIrcLine(
+  line: string,
+  ts: number,
+  nextId: () => string,
+  resolveEmote?: EmoteResolver,
+): IrcEvent {
   let rest = line.replace(/\r?\n$/, '');
   const tags: Record<string, string> = {};
 
@@ -74,7 +116,7 @@ export function parseIrcLine(line: string, ts: number, nextId: () => string): Ir
   const match = rest.match(/^PRIVMSG\s+#\S+\s+:(.*)$/s);
   if (!match) return { type: 'other' };
   const text = match[1];
-  const parts = buildPartsFromEmotes(text, tags.emotes ?? '');
+  const parts = applyThirdPartyEmotes(buildPartsFromEmotes(text, tags.emotes ?? ''), resolveEmote);
   if (parts.length === 0) return { type: 'other' };
 
   const author = tags['display-name'] || nick || 'unknown';
@@ -102,6 +144,7 @@ export class IrcChatClient {
     private readonly channel: string,
     private readonly onMessage: (message: ChatMessage) => void,
     private readonly socketFactory: (url: string) => IrcSocketLike = (url) => new WebSocket(url) as unknown as IrcSocketLike,
+    private readonly resolveEmote?: EmoteResolver,
   ) {}
 
   connect(): void {
@@ -118,7 +161,7 @@ export class IrcChatClient {
       if (this.closed) return;
       for (const line of String(event.data).split(/\r?\n/)) {
         if (!line) continue;
-        const ev = parseIrcLine(line, Date.now(), () => crypto.randomUUID());
+        const ev = parseIrcLine(line, Date.now(), () => crypto.randomUUID(), this.resolveEmote);
         if (ev.type === 'ping') {
           try {
             socket.send(`PONG :${ev.token}`);

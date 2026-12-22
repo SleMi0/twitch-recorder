@@ -14,7 +14,8 @@
     "https://cdn.frankerfacez.com/*",
     "https://gql.twitch.tv/*",
     "https://usher.ttvnw.net/*",
-    "https://*.ttvnw.net/*"
+    "https://*.ttvnw.net/*",
+    "https://7tv.io/*"
   ],
   "content_scripts": [
     { "matches": ["https://www.twitch.tv/*"], "js": ["content.js"], "run_at": "document_idle" }

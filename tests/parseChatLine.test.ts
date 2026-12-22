@@ -26,6 +26,21 @@ describe('parseChatLine', () => {
   it('returns null when username or body is missing', () => {
     expect(parseChatLine(lines[2], 'm3', 3000)).toBeNull();
   });
+  it('parses third-party emote images injected into the message body (tab mode)', () => {
+    const html =
+      '<div class="chat-line__message" data-a-target="chat-line-message">' +
+      '<button data-a-target="chat-message-username">Bob</button>' +
+      '<span data-a-target="chat-line-message-body">' +
+      '<span class="text-fragment">nice </span>' +
+      '<img class="seventv-emote" alt="KEKW" src="https://cdn.7tv.app/emote/k1/2x.webp">' +
+      '</span></div>';
+    const el = new DOMParser().parseFromString(html, 'text/html').body.firstElementChild!;
+    expect(parseChatLine(el, 'm5', 5000)?.parts).toEqual([
+      { type: 'text', text: 'nice ' },
+      { type: 'emote', alt: 'KEKW', src: 'https://cdn.7tv.app/emote/k1/2x.webp' },
+    ]);
+  });
+
   it('parses mention fragments and real Twitch emote markup', () => {
     const html =
       '<div class="chat-line__message" data-a-target="chat-line-message">' +

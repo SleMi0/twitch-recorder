@@ -1,4 +1,5 @@
 import { IrcChatClient } from '../chat/irc';
+import { fetch7tvEmotes } from '../chat/sevenTv';
 import { drawFrame } from '../recorder/compositor';
 import { overlayConfigFor, type OverlayConfig } from '../overlay/config';
 import { EmoteCache } from '../overlay/emoteCache';
@@ -360,7 +361,10 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
   current = session;
 
   try {
-    const source = await resolveHlsSource(msg.channel);
+    const [source, sevenTvEmotes] = await Promise.all([
+      resolveHlsSource(msg.channel),
+      fetch7tvEmotes(msg.channel).catch(() => new Map<string, string>()),
+    ]);
 
     const { ctx: audioCtx, source: mediaSource } = getMediaAudio();
     await audioCtx.resume().catch(() => {});
@@ -451,12 +455,17 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     recorder.start(TIMESLICE_MS);
     session.phase = 'recording';
 
-    const irc = new IrcChatClient(source.login, (message) => {
-      if (current === session && session.phase === 'recording') {
-        buffer.push(message);
-        session.layoutCache.invalidate();
-      }
-    });
+    const irc = new IrcChatClient(
+      source.login,
+      (message) => {
+        if (current === session && session.phase === 'recording') {
+          buffer.push(message);
+          session.layoutCache.invalidate();
+        }
+      },
+      undefined,
+      (name) => sevenTvEmotes.get(name) ?? null,
+    );
     session.irc = irc;
     irc.connect();
 

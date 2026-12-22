@@ -167,9 +167,13 @@ interface ChatMessage {
   `MediaElementAudioSourceNode` → `MediaStreamAudioDestinationNode` (без
   `ctx.destination`, поэтому не слышен), чат — `IrcChatClient`
   (`wss://irc-ws.chat.twitch.tv:443`, анонимный justinfan, теги
-  `twitch.tv/tags`, нативные emote по ID из тега `emotes`). Ограничения:
-  только нативные emote Twitch, без badges/7TV/BTTV/FFZ; реклама в HLS
-  попадает в запись; неофициальный API Twitch.
+  `twitch.tv/tags`, нативные emote по ID из тега `emotes`). `fetch7tvEmotes`
+  получает ID канала через GQL `user(login)` и грузит глобальный набор
+  `7tv.io/v3/emote-sets/global` + активный набор канала
+  `7tv.io/v3/users/twitch/<id>` (2x.webp с CDN 7TV); IRC-слова, совпадающие с
+  именами emote, заменяются на emote-части (`applyThirdPartyEmotes`).
+  Ограничения: без badges и BTTV/FFZ; 7TV-смайлы только по словам из IRC;
+  реклама в HLS попадает в запись; неофициальный API Twitch.
 - **Видео 30 fps** (`FPS = 30`), битрейт 6 Мбит/с видео, 128 кбит/с аудио;
   профиль качества `high` — до 1080p/30, `low` — до 720p/24 (выбор в popup).
 - **Хранение emote-картинок:** `fetch` из offscreen с host permissions на
@@ -188,7 +192,8 @@ Host permissions: `https://www.twitch.tv/*`,
 `https://static-cdn.jtvnw.net/*`, `https://cdn.7tv.app/*`,
 `https://cdn.betterttv.net/*`, `https://cdn.frankerfacez.com/*`,
 `https://gql.twitch.tv/*`, `https://usher.ttvnw.net/*`,
-`https://*.ttvnw.net/*` (последние три — для режима без вкладки).
+`https://*.ttvnw.net/*`, `https://7tv.io/*` (последние четыре — для режима
+без вкладки и 7TV).
 
 ## Известные ограничения
 
@@ -202,8 +207,10 @@ Host permissions: `https://www.twitch.tv/*`,
   страницы завершают запись и запускают автосохранение. Режим без вкладки
   (`START_HLS`) не требует вкладки Twitch: тянет HLS-поток и IRC-чат сам, но
   зависит от неофициальных GQL/IRC Twitch (при изменениях у Twitch может
-  потребовать обновления), не показывает badges и 7TV/BTTV/FFZ, включает
-  рекламу из потока.
+  потребовать обновления), не показывает badges и BTTV/FFZ, включает
+  рекламу из потока (обходить рекламу расширение не пытается — это
+  официально возможно только через Twitch Turbo/аккаунт, сторонние
+  ad-block прокси вне расширения).
 - Оверлей чата работает, если чат открыт в этой же вкладке Twitch; при
   вынесенном popout-чате или закрытой панели чата источника сообщений нет.
 - Реклама и DRM-контент: защищённое содержимое не захватывается.

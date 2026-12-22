@@ -46,6 +46,49 @@ describe('IRC chat parser', () => {
     expect(buildPartsFromEmotes('hello :)', '')).toEqual([{ type: 'text', text: 'hello :)' }]);
     expect(buildPartsFromEmotes('hello', '25:0-99')).toEqual([{ type: 'text', text: 'hello' }]);
   });
+
+  it('replaces 7TV emote words in IRC text while preserving surrounding text', () => {
+    const resolver = (name: string) => (name === 'KEKW' ? 'https://cdn.7tv.app/emote/k1/2x.webp' : null);
+    const ev = parseIrcLine(
+      '@display-name=Bob;color=#00FF00 :bob!bob@bob.tmi.twitch.tv PRIVMSG #shroud :hello KEKW world',
+      42,
+      () => 'm1',
+      resolver,
+    );
+    expect(ev).toEqual({
+      type: 'message',
+      message: {
+        id: 'm1',
+        ts: 42,
+        author: 'Bob',
+        color: '#00FF00',
+        parts: [
+          { type: 'text', text: 'hello ' },
+          { type: 'emote', alt: 'KEKW', src: 'https://cdn.7tv.app/emote/k1/2x.webp' },
+          { type: 'text', text: ' world' },
+        ],
+      },
+    });
+  });
+
+  it('keeps native Twitch emotes untouched when a 7TV resolver is active', () => {
+    const resolver = (name: string) => (name === 'Kappa' ? 'https://wrong' : null);
+    const ev = parseIrcLine(
+      '@emotes=25:0-4 :bob!bob@bob.tmi.twitch.tv PRIVMSG #shroud :Kappa hi',
+      1,
+      () => 'm1',
+      resolver,
+    );
+    expect(ev).toMatchObject({
+      type: 'message',
+      message: {
+        parts: [
+          { type: 'emote', alt: 'Kappa', src: 'https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/1.0' },
+          { type: 'text', text: ' hi' },
+        ],
+      },
+    });
+  });
 });
 
 describe('IrcChatClient', () => {
