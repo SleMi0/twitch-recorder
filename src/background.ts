@@ -4,6 +4,7 @@ import {
   type SessionEvent,
   type SessionState,
 } from './shared/session';
+import { channelFromUrl } from './shared/channel';
 import type {
   BackgroundRequest,
   GetStateResponse,
@@ -216,25 +217,52 @@ async function handleSaveReady(
   }
 }
 
+async function stopRecordingForTabLoss(stored: StoredState): Promise<void> {
+  if (stored.session.status !== 'recording') return;
+  apply(stored, { type: 'TRACK_ENDED' });
+  await persist(stored);
+  sendChatStop(stored.session.tabId);
+  void sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_STOP' }).catch(() => {});
+}
+
+async function handleTabUrlChanged(tabId: number, url: string): Promise<void> {
+  const stored = await load();
+  if (stored.session.status !== 'recording' || stored.session.tabId !== tabId) return;
+  if (channelFromUrl(url) === stored.session.channel) return;
+  await stopRecordingForTabLoss(stored);
+}
+
+async function handleTabRemoved(tabId: number): Promise<void> {
+  const stored = await load();
+  if (stored.session.status !== 'recording' || stored.session.tabId !== tabId) return;
+  await stopRecordingForTabLoss(stored);
+}
+
+async function handlePageLeaving(sessionId: string): Promise<void> {
+  const stored = await load();
+  if (stored.session.sessionId !== sessionId || stored.session.status !== 'recording') return;
+  await stopRecordingForTabLoss(stored);
+}
+
 async function handleRecError(sessionId: string, message: string): Promise<void> {
   const stored = await load();
   if (stored.session.sessionId !== sessionId) return;
   switch (stored.session.status) {
     case 'starting':
-      apply(stored, { type: 'START_FAILED', error: message });
-      break;
     case 'recording':
-      apply(stored, { type: 'TRACK_ENDED' });
-      sendChatStop(stored.session.tabId);
-      break;
     case 'stopping':
-    case 'saving':
-      apply(stored, { type: 'SAVE_FAILED', error: message });
+    case 'saving': {
+      // Offscreen already discarded its capture/file on REC_ERROR, so there is
+      // nothing to finalize or retry: return to a startable idle state.
+      const tabId = stored.session.tabId;
+      apply(stored, { type: 'ERROR', error: message });
+      await persist(stored);
+      sendChatStop(tabId);
       break;
+    }
     default:
       return;
   }
-  await persist(stored);
 }
 
 async function handleNotification(msg: OffscreenNotification): Promise<void> {
@@ -283,7 +311,7 @@ async function handleDownloadChanged(
 
 chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return;
-  const candidate = msg as { target?: string; type?: string };
+  const candidate = msg as { target?: string; type?: string; sessionId?: string };
   if (candidate.target !== 'background') return;
 
   if (
@@ -307,9 +335,23 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
   ) {
     void enqueue(() => handleNotification(candidate as OffscreenNotification));
   }
+  if (candidate.type === 'CHAT_PAGE_LEAVING' && typeof candidate.sessionId === 'string') {
+    const sessionId = candidate.sessionId;
+    void enqueue(() => handlePageLeaving(sessionId));
+  }
   return undefined;
 });
 
 chrome.downloads.onChanged.addListener((delta) => {
   void enqueue(() => handleDownloadChanged(delta));
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (!changeInfo.url) return;
+  const url = changeInfo.url;
+  void enqueue(() => handleTabUrlChanged(tabId, url));
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void enqueue(() => handleTabRemoved(tabId));
 });

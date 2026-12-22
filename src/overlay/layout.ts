@@ -20,6 +20,8 @@ export interface OverlayBlock {
 
 export type MeasureText = (text: string, fontSize: number) => number;
 
+export type HasEmote = (src: string) => boolean;
+
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
@@ -28,6 +30,7 @@ function wrapMessage(
   msg: ChatMessage,
   cfg: OverlayConfig,
   measure: MeasureText,
+  hasEmote: HasEmote,
 ): OverlayLine[] {
   const lines: OverlayLine[] = [];
   let current: OverlayToken[] = [];
@@ -46,33 +49,41 @@ function wrapMessage(
     currentWidth += width;
   };
 
-  pushAtom({ type: 'text', text: `${msg.author}: `, color: msg.color }, measure(`${msg.author}: `, cfg.fontSize));
-
-  for (const part of msg.parts) {
-    if (part.type === 'emote') {
-      pushAtom({ type: 'emote', alt: part.alt, src: part.src }, cfg.fontSize);
-      continue;
-    }
-    for (const word of part.text.match(/\S+\s*/g) ?? []) {
+  const pushText = (text: string, color: string) => {
+    for (const word of text.match(/\S+\s*/g) ?? []) {
       const wordWidth = measure(word, cfg.fontSize);
       if (wordWidth <= cfg.maxWidth) {
-        pushAtom({ type: 'text', text: word, color: '#ffffff' }, wordWidth);
+        pushAtom({ type: 'text', text: word, color }, wordWidth);
         continue;
       }
       let chunk = '';
       for (const ch of word) {
         const candidate = chunk + ch;
         if (chunk !== '' && measure(candidate, cfg.fontSize) > cfg.maxWidth) {
-          pushAtom({ type: 'text', text: chunk, color: '#ffffff' }, measure(chunk, cfg.fontSize));
+          pushAtom({ type: 'text', text: chunk, color }, measure(chunk, cfg.fontSize));
           chunk = ch;
         } else {
           chunk = candidate;
         }
       }
       if (chunk !== '') {
-        pushAtom({ type: 'text', text: chunk, color: '#ffffff' }, measure(chunk, cfg.fontSize));
+        pushAtom({ type: 'text', text: chunk, color }, measure(chunk, cfg.fontSize));
       }
     }
+  };
+
+  pushAtom({ type: 'text', text: `${msg.author}: `, color: msg.color }, measure(`${msg.author}: `, cfg.fontSize));
+
+  for (const part of msg.parts) {
+    if (part.type === 'emote') {
+      if (hasEmote(part.src)) {
+        pushAtom({ type: 'emote', alt: part.alt, src: part.src }, cfg.fontSize);
+      } else if (part.alt.trim() !== '') {
+        pushText(part.alt, '#ffffff');
+      }
+      continue;
+    }
+    pushText(part.text, '#ffffff');
   }
 
   flush();
@@ -84,6 +95,7 @@ export function layoutOverlay(
   now: number,
   cfg: OverlayConfig,
   measureText: MeasureText,
+  hasEmote: HasEmote = () => true,
 ): OverlayBlock[] {
   const visible: OverlayBlock[] = [];
 
@@ -91,7 +103,7 @@ export function layoutOverlay(
     const age = Math.max(0, now - msg.ts);
     if (age > cfg.ttlMs) continue;
     const opacity = clamp((cfg.ttlMs - age) / cfg.fadeMs, 0, 1);
-    const lines = wrapMessage(msg, cfg, measureText);
+    const lines = wrapMessage(msg, cfg, measureText, hasEmote);
     if (lines.length === 0) continue;
     const width = Math.max(...lines.map((l) => l.width)) + 2 * cfg.padding;
     visible.push({ id: msg.id, lines, width, opacity });

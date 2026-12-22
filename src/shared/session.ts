@@ -27,6 +27,7 @@ export type SessionEvent =
   | { type: 'SAVE_READY'; blobUrl: string; filename: string }
   | { type: 'SAVE_DONE' }
   | { type: 'SAVE_FAILED'; error?: string }
+  | { type: 'ERROR'; error: string }
   | { type: 'RETRY' }
   | { type: 'DISCARD' };
 
@@ -91,6 +92,17 @@ export function sessionReducer(state: SessionState, event: SessionEvent): Sessio
       delete next.blobUrl;
       delete next.error;
       return next;
+    }
+    case 'ERROR': {
+      if (
+        state.status === 'starting' ||
+        state.status === 'recording' ||
+        state.status === 'stopping' ||
+        state.status === 'saving'
+      ) {
+        return { status: 'idle', error: event.error };
+      }
+      return state;
     }
     case 'RETRY': {
       if (state.status !== 'save_failed') return state;

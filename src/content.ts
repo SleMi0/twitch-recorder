@@ -10,6 +10,7 @@ let watcher: ChatWatcher | null = null;
 let waitObserver: MutationObserver | null = null;
 let waitTimer: ReturnType<typeof setTimeout> | null = null;
 let startToken = 0;
+let activeSessionId: string | null = null;
 
 function stopWatcher(): void {
   watcher?.stop();
@@ -49,6 +50,7 @@ function waitForChatRoot(timeoutMs = 15000): Promise<Element | null> {
 
 async function startChat(sessionId: string): Promise<void> {
   stopWatcher();
+  activeSessionId = sessionId;
   const token = ++startToken;
   const root = await waitForChatRoot();
   if (token !== startToken || !root) return;
@@ -67,6 +69,19 @@ chrome.runtime.onMessage.addListener((msg: IncomingMessage) => {
     void startChat(msg.sessionId);
   } else if (msg?.type === 'CHAT_STOP') {
     startToken++;
+    activeSessionId = null;
     stopWatcher();
   }
+});
+
+// Leaving the page (navigation to another site, closing) must end the recording:
+// Chrome keeps the tabCapture stream alive across in-tab navigations, so the
+// offscreen track does not always fire 'ended'.
+window.addEventListener('pagehide', () => {
+  const sessionId = activeSessionId;
+  if (!sessionId) return;
+  activeSessionId = null;
+  void chrome.runtime
+    .sendMessage({ target: 'background', type: 'CHAT_PAGE_LEAVING', sessionId })
+    .catch(() => {});
 });

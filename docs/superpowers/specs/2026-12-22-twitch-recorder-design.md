@@ -80,9 +80,17 @@ sidecar-файлы чата (JSONL/SRT/ASS), восстановление пос
   sessionId })` и `{ type: 'CHAT_STOP' }`.
 - Content → offscreen: `{ target: 'offscreen', type: 'CHAT_MESSAGE',
   sessionId, message: ChatMessage }`.
+- Content → background: `{ target: 'background', type: 'CHAT_PAGE_LEAVING',
+  sessionId }` при `pagehide` (уход со страницы). Background также слушает
+  `chrome.tabs.onUpdated` (смена URL/канала у записываемой вкладки) и
+  `chrome.tabs.onRemoved`; в этих случаях запись финализируется через
+  `OFFSCREEN_STOP`, потому что поток `tabCapture` переживает навигацию внутри
+  вкладки и событие `ended` у дорожки не приходит.
 - Offscreen → background: `REC_TRACK_ENDED { sessionId }`,
   `REC_SAVE_READY { sessionId, blobUrl, filename, size }`,
-  `REC_ERROR { sessionId, message }`.
+  `REC_ERROR { sessionId, message }`. При `REC_ERROR` offscreen уже удалил
+  частичный файл OPFS, поэтому background переводит активную сессию в
+  `idle` с текстом ошибки (а не в `stopping`/`save_failed`).
 
 ## Данные
 

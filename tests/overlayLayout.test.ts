@@ -48,4 +48,19 @@ describe('layoutOverlay', () => {
     const [block] = layoutOverlay([m], 1, cfg, measure);
     expect(block.lines[0].width).toBe(measure('a: ', 10) + 10);
   });
+
+  it('falls back to alt text width when an emote is unavailable', () => {
+    const m: ChatMessage = { id: 'e', ts: 1, author: 'a', color: '#fff', parts: [{ type: 'emote', alt: 'Kappa', src: 'https://x/k' }] };
+    const [block] = layoutOverlay([m], 1, cfg, measure, () => false);
+    expect(block.lines[0].width).toBe(measure('a: ', 10) + measure('Kappa', 10));
+    expect(block.lines[0].tokens[1]).toEqual({ type: 'text', text: 'Kappa', color: '#ffffff' });
+    expect(block.width).toBe(block.lines[0].width + 2 * cfg.padding);
+  });
+
+  it('wraps a long unavailable emote alt within maxWidth', () => {
+    const m: ChatMessage = { id: 'e', ts: 1, author: 'a', color: '#fff', parts: [{ type: 'emote', alt: 'SuperLongEmoteName', src: 'https://x/k' }] };
+    const [block] = layoutOverlay([m], 1, cfg, measure, () => false);
+    expect(block.lines.length).toBeGreaterThan(1);
+    for (const line of block.lines) expect(line.width).toBeLessThanOrEqual(100);
+  });
 });

@@ -48,11 +48,17 @@ export function drawOverlay(
           const bitmap = getEmote(token.src);
           if (bitmap) {
             ctx.drawImage(bitmap, tx, ty, cfg.fontSize, cfg.fontSize);
+            tx += cfg.fontSize;
           } else if (token.alt) {
+            ctx.lineWidth = strokeWidth;
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+            ctx.strokeText(token.alt, tx, ty);
             ctx.fillStyle = '#ffffff';
             ctx.fillText(token.alt, tx, ty);
+            tx += ctx.measureText(token.alt).width;
+          } else {
+            tx += cfg.fontSize;
           }
-          tx += cfg.fontSize;
         }
       }
       lineY += cfg.lineHeight;

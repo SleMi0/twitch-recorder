@@ -47,4 +47,20 @@ describe('sessionReducer', () => {
     const s = sessionReducer(sessionReducer(IDLE_SESSION, start), { type: 'START_FAILED', error: 'no stream' });
     expect(s).toMatchObject({ status: 'idle', error: 'no stream' });
   });
+
+  it('ERROR returns every active non-retryable state to idle with an error', () => {
+    const states: SessionState[] = [
+      sessionReducer(IDLE_SESSION, start),
+      recording(),
+      sessionReducer(recording(), { type: 'STOP' }),
+      sessionReducer(sessionReducer(recording(), { type: 'STOP' }), { type: 'SAVE_READY', blobUrl: 'blob:x', filename: 'twitch/a.webm' }),
+    ];
+    for (const state of states) {
+      const next = sessionReducer(state, { type: 'ERROR', error: 'recorder failed' });
+      expect(next).toEqual({ status: 'idle', error: 'recorder failed' });
+      expect(canStart(next)).toBe(true);
+    }
+    const idle = { status: 'idle' as const, error: 'previous' };
+    expect(sessionReducer(idle, { type: 'ERROR', error: 'x' })).toBe(idle);
+  });
 });

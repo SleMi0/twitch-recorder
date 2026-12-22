@@ -108,6 +108,13 @@ export interface RecErrorMessage {
 }
 export type OffscreenNotification = RecTrackEndedMessage | RecSaveReadyMessage | RecErrorMessage;
 
+// Content -> background
+export interface ChatPageLeavingNotification {
+  target: 'background';
+  type: 'CHAT_PAGE_LEAVING';
+  sessionId: string;
+}
+
 // Background -> content (chrome.tabs.sendMessage)
 export interface ChatStartMessage {
   type: 'CHAT_START';

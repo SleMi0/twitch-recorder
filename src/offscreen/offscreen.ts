@@ -37,7 +37,7 @@ const context: CanvasRenderingContext2D = ctx;
 const emoteCache = new EmoteCache();
 const buffer = new ChatBuffer(CHAT_BUFFER_LIMIT);
 
-type SessionPhase = 'recording' | 'finalizing' | 'pending';
+type SessionPhase = 'starting' | 'recording' | 'finalizing' | 'pending' | 'failed';
 
 interface Session {
   sessionId: string;
@@ -56,6 +56,7 @@ interface Session {
   writeError: unknown;
   pendingFile: File | null;
   blobUrl: string | null;
+  sourceEnded: boolean;
 }
 
 let current: Session | null = null;
@@ -64,13 +65,18 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function waitForVideoDimensions(v: HTMLVideoElement, timeoutMs = 10000): Promise<void> {
+function waitForVideoDimensions(
+  v: HTMLVideoElement,
+  track: MediaStreamTrack | undefined,
+  timeoutMs = 10000,
+): Promise<void> {
   if (v.videoWidth > 0 && v.videoHeight > 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const cleanup = () => {
       clearTimeout(timer);
       v.removeEventListener('loadedmetadata', onDimensions);
       v.removeEventListener('resize', onDimensions);
+      track?.removeEventListener('ended', onEnded);
     };
     const onDimensions = () => {
       if (v.videoWidth > 0 && v.videoHeight > 0) {
@@ -78,12 +84,18 @@ function waitForVideoDimensions(v: HTMLVideoElement, timeoutMs = 10000): Promise
         resolve();
       }
     };
+    const onEnded = () => {
+      cleanup();
+      reject(new Error('Захват вкладки завершился во время запуска'));
+    };
     const timer = setTimeout(() => {
       cleanup();
       reject(new Error('Не удалось получить видео с вкладки'));
     }, timeoutMs);
     v.addEventListener('loadedmetadata', onDimensions);
     v.addEventListener('resize', onDimensions);
+    track?.addEventListener('ended', onEnded);
+    if (track?.readyState === 'ended') onEnded();
   });
 }
 
@@ -104,7 +116,9 @@ function drawTick(session: Session): void {
       context.font = `${fontSize}px "Segoe UI", sans-serif`;
       return context.measureText(text).width;
     };
-    const blocks = layoutOverlay(buffer.snapshot(), Date.now(), cfg, measure);
+    const blocks = layoutOverlay(buffer.snapshot(), Date.now(), cfg, measure, (src) => {
+      return emoteCache.get(src) !== null;
+    });
     drawFrame(context, videoEl, cfg, blocks, (src) => emoteCache.get(src));
   } catch (err) {
     console.error('drawTick failed', err);
@@ -129,7 +143,17 @@ async function cleanupCapture(session: Session): Promise<void> {
     session.outputStream.getTracks().forEach((t) => t.stop());
     session.outputStream = null;
   }
+  const recorder = session.recorder;
   session.recorder = null;
+  if (recorder) {
+    recorder.ondataavailable = null;
+    recorder.onerror = null;
+    try {
+      if (recorder.state !== 'inactive') recorder.stop();
+    } catch {
+      // ignore
+    }
+  }
   try {
     videoEl.pause();
   } catch {
@@ -146,7 +170,7 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     channel: msg.channel,
     startedAt: msg.startedAt,
     filename: buildDownloadFilename(msg.channel, msg.startedAt),
-    phase: 'recording',
+    phase: 'starting',
     stream: null,
     outputStream: null,
     audioContext: null,
@@ -158,6 +182,7 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     writeError: null,
     pendingFile: null,
     blobUrl: null,
+    sourceEnded: false,
   };
   current = session;
 
@@ -168,6 +193,19 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     } as unknown as MediaStreamConstraints);
     session.stream = stream;
 
+    // Attach immediately: the tab can close or navigate while capture is still
+    // being set up, and an ended track must never yield a "recording" session.
+    const sourceVideoTrack = stream.getVideoTracks()[0];
+    sourceVideoTrack?.addEventListener('ended', () => {
+      session.sourceEnded = true;
+      void finalizeSession(session, true);
+    });
+    const ensureLive = () => {
+      if (session.sourceEnded || !sourceVideoTrack || sourceVideoTrack.readyState === 'ended') {
+        throw new Error('Захват вкладки завершился во время запуска');
+      }
+    };
+
     const audioContext = new AudioContext();
     session.audioContext = audioContext;
     audioContext.createMediaStreamSource(stream).connect(audioContext.destination);
@@ -175,7 +213,8 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
 
     videoEl.srcObject = stream;
     await videoEl.play();
-    await waitForVideoDimensions(videoEl);
+    await waitForVideoDimensions(videoEl, sourceVideoTrack);
+    ensureLive();
 
     canvasEl.width = videoEl.videoWidth;
     canvasEl.height = videoEl.videoHeight;
@@ -197,6 +236,10 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
       audioBitsPerSecond: AUDIO_BPS,
     });
     session.recorder = recorder;
+    recorder.onerror = (event: Event) => {
+      const err = (event as unknown as { error?: { message?: string } }).error;
+      void failSession(session, `Ошибка записи: ${err?.message ?? 'MediaRecorder'}`);
+    };
 
     const store = new ChunkStore();
     await store.open(msg.sessionId);
@@ -213,12 +256,10 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
         });
     };
 
+    ensureLive();
     recorder.start(TIMESLICE_MS);
-
-    const sourceVideoTrack = stream.getVideoTracks()[0];
-    sourceVideoTrack?.addEventListener('ended', () => {
-      void finalizeSession(session, true);
-    });
+    ensureLive();
+    session.phase = 'recording';
 
     drawTick(session);
     session.drawTimer = setInterval(() => drawTick(session), 1000 / FPS);
@@ -233,8 +274,32 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
   }
 }
 
-async function finalizeSession(session: Session, notifyTrackEnded: boolean): Promise<void> {
+async function failSession(session: Session, message: string): Promise<void> {
   if (session !== current || session.phase !== 'recording') return;
+  session.phase = 'failed';
+  await cleanupCapture(session);
+  if (session.store) {
+    await session.store.delete().catch(() => {});
+  }
+  if (current === session) current = null;
+  void chrome.runtime
+    .sendMessage({
+      target: 'background',
+      type: 'REC_ERROR',
+      sessionId: session.sessionId,
+      message,
+    })
+    .catch(() => {});
+}
+
+async function finalizeSession(session: Session, notifyTrackEnded: boolean): Promise<void> {
+  if (session !== current) return;
+  if (session.phase === 'starting') {
+    // Capture setup is still running; the start path notices sourceEnded and aborts.
+    session.sourceEnded = true;
+    return;
+  }
+  if (session.phase !== 'recording') return;
   session.phase = 'finalizing';
 
   if (notifyTrackEnded) {
@@ -254,10 +319,17 @@ async function finalizeSession(session: Session, notifyTrackEnded: boolean): Pro
     }
     const recorder = session.recorder;
     if (recorder && recorder.state !== 'inactive') {
+      let stopError: string | null = null;
       await new Promise<void>((resolve) => {
         recorder.onstop = () => resolve();
+        recorder.onerror = (event: Event) => {
+          const err = (event as unknown as { error?: { message?: string } }).error;
+          stopError = err?.message ?? 'MediaRecorder';
+          resolve();
+        };
         recorder.stop();
       });
+      if (stopError !== null) throw new Error(`Ошибка записи: ${stopError}`);
     }
     await session.writeChain;
     if (session.writeError !== null) throw session.writeError;
@@ -283,6 +355,13 @@ async function finalizeSession(session: Session, notifyTrackEnded: boolean): Pro
       .catch(() => {});
   } catch (err) {
     await cleanupCapture(session);
+    if (session.store) {
+      try {
+        await session.store.delete();
+      } catch {
+        // Best-effort cleanup of a partial recording.
+      }
+    }
     if (current === session) current = null;
     void chrome.runtime
       .sendMessage({
