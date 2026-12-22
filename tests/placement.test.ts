@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { OverlayConfig } from '../src/overlay/config';
 import {
-  computeCornerScores,
+  computeCornerAnalysis,
   panelDimensions,
   panelRect,
   PlacementPicker,
+  updateMotionMap,
   type ChatPlacement,
+  type CornerAnalysis,
   type LumaFrame,
 } from '../src/overlay/placement';
 
@@ -18,12 +20,23 @@ function frame(width: number, height: number, fill = 50): LumaFrame {
   return { width, height, luma: new Float32Array(width * height).fill(fill) };
 }
 
-function makeBusy(f: LumaFrame, x0: number, y0: number, x1: number, y1: number): void {
+function paint(f: LumaFrame, x0: number, y0: number, x1: number, y1: number, value = 255): void {
   for (let y = y0; y < y1; y++) {
-    for (let x = x0; x < x1; x++) {
-      f.luma[y * f.width + x] = (x + y) % 2 === 0 ? 0 : 255;
-    }
+    for (let x = x0; x < x1; x++) f.luma[y * f.width + x] = value;
   }
+}
+
+function analysis(
+  scores: Partial<Record<ChatPlacement, number>>,
+  webcam: Partial<Record<ChatPlacement, boolean>> = {},
+): CornerAnalysis {
+  const base = { 'bottom-right': 10, 'bottom-left': 10, 'top-right': 10, 'top-left': 10 };
+  const wbase = { 'bottom-right': false, 'bottom-left': false, 'top-right': false, 'top-left': false };
+  return {
+    scores: { ...base, ...scores },
+    motion: { 'bottom-right': 0, 'bottom-left': 0, 'top-right': 0, 'top-left': 0 },
+    webcam: { ...wbase, ...webcam },
+  };
 }
 
 describe('panelRect', () => {
@@ -33,71 +46,143 @@ describe('panelRect', () => {
     expect(bottomRight).toEqual({ x: 400 - dims.width, y: 300 - cfg.marginBottom - dims.height, ...dims });
     const topLeft = panelRect(cfg, 'top-left', 400, 300);
     expect(topLeft).toEqual({ x: cfg.marginRight, y: cfg.marginBottom, ...dims });
-    const topRight = panelRect(cfg, 'top-right', 400, 300);
-    expect(topRight.x).toBe(400 - dims.width);
-    expect(topRight.y).toBe(cfg.marginBottom);
-    const bottomLeft = panelRect(cfg, 'bottom-left', 400, 300);
-    expect(bottomLeft.x).toBe(0);
-    expect(bottomLeft.y).toBe(300 - cfg.marginBottom - dims.height);
+    expect(panelRect(cfg, 'top-right', 400, 300).x).toBe(400 - dims.width);
+    expect(panelRect(cfg, 'bottom-left', 400, 300).x).toBe(0);
   });
 });
 
-describe('computeCornerScores', () => {
-  it('scores busy patterned areas higher than flat areas', () => {
+describe('updateMotionMap', () => {
+  it('peak-holds motion with decay so a moving region stays hot', () => {
+    const a = frame(10, 10, 0);
+    const b = frame(10, 10, 0);
+    paint(a, 0, 5, 5, 10, 200); // bottom-left = 200
+    const map1 = updateMotionMap(a, b, null);
+    expect(map1[9 * 10 + 4]).toBe(200);
+    expect(map1[0]).toBe(0);
+    // two identical frames later: old motion decays but still remembered
+    const map2 = updateMotionMap(b, b, map1, 0.85);
+    expect(map2[9 * 10 + 4]).toBeCloseTo(170);
+    expect(map2[0]).toBe(0);
+  });
+});
+
+describe('computeCornerAnalysis', () => {
+  it('avoids a busy patterned corner and flags a persistently moving corner as webcam', () => {
     const f = frame(40, 30, 50);
-    makeBusy(f, 20, 18, 40, 30); // busy bottom-right corner
-    const scores = computeCornerScores(f, null, 0.5, 0.4);
-    expect(scores['bottom-right']).toBeGreaterThan(scores['bottom-left'] * 5);
-    expect(scores['bottom-right']).toBeGreaterThan(scores['top-right'] * 5);
-    expect(scores['top-left']).toBe(0);
-    expect(scores['bottom-left']).toBeLessThan(scores['bottom-right'] / 5);
+    // busy checkerboard bottom-right
+    for (let y = 18; y < 30; y++) {
+      for (let x = 20; x < 40; x++) f.luma[y * 40 + x] = (x + y) % 2 === 0 ? 0 : 255;
+    }
+    const motion = new Float32Array(40 * 30);
+    // bottom-left is a moving webcam-like region
+    for (let y = 18; y < 30; y++) {
+      for (let x = 0; x < 20; x++) motion[y * 40 + x] = 40;
+    }
+    const res = computeCornerAnalysis(f, motion, 0.5, 0.4);
+    expect(res.webcam['bottom-left']).toBe(true);
+    expect(res.webcam['bottom-right']).toBe(false);
+    expect(res.motion['bottom-left']).toBeGreaterThan(30);
+    expect(res.scores['bottom-left']).toBeGreaterThan(res.scores['top-left']);
+    expect(res.scores['bottom-right']).toBeGreaterThan(res.scores['top-left']);
+    expect(res.webcam['top-left']).toBe(false);
+    expect(res.webcam['top-right']).toBe(false);
   });
 
-  it('adds temporal change so moving areas are avoided', () => {
-    const prev = frame(40, 30, 50);
-    const cur = frame(40, 30, 50);
+  it('weights motion more than edges and marks relative motion (webcam vs gameplay)', () => {
+    const f = frame(40, 30, 50);
+    const motion = new Float32Array(40 * 30);
+    // moderate motion in bottom-right (20), slight noise elsewhere (2)
+    for (let i = 0; i < motion.length; i++) motion[i] = 2;
     for (let y = 18; y < 30; y++) {
-      for (let x = 0; x < 20; x++) cur.luma[y * 40 + x] = 255; // bottom-left suddenly bright
+      for (let x = 20; x < 40; x++) motion[y * 40 + x] = 20;
     }
-    const scores = computeCornerScores(cur, prev, 0.5, 0.4);
-    expect(scores['bottom-left']).toBeGreaterThan(0);
-    expect(scores['top-left']).toBe(0);
-    expect(scores['bottom-right']).toBe(0);
+    const res = computeCornerAnalysis(f, motion, 0.5, 0.4, 4);
+    expect(res.webcam['bottom-right']).toBe(true);
+    expect(res.webcam['bottom-left']).toBe(false);
+    expect(res.scores['bottom-right']).toBeGreaterThan(res.scores['bottom-left']);
   });
 });
 
 describe('PlacementPicker', () => {
-  const scores = (br: number, bl: number, tr: number, tl: number): Record<ChatPlacement, number> => ({
-    'bottom-right': br,
-    'bottom-left': bl,
-    'top-right': tr,
-    'top-left': tl,
+  it('waits for the 10s warm-up and then picks the calmest non-webcam corner once', () => {
+    const picker = new PlacementPicker({ startedAt: 0 });
+    const late = analysis({ 'bottom-right': 100, 'bottom-left': 1, 'top-left': 2, 'top-right': 3 }, { 'bottom-left': true });
+    expect(picker.update(late, 5_000)).toBe('bottom-right');
+    expect(picker.isSettled).toBe(false);
+    // bottom-left is a webcam -> top-left is the calmest non-webcam corner
+    expect(picker.update(late, 10_000)).toBe('top-left');
+    expect(picker.isSettled).toBe(true);
+    // later improvements do not move immediately after warm-up
+    const better = analysis({ 'bottom-right': 1, 'bottom-left': 2, 'top-left': 100, 'top-right': 3 });
+    expect(picker.update(better, 11_000)).toBe('top-left');
   });
 
-  it('keeps the default bottom-right on a flat frame or ties', () => {
-    const picker = new PlacementPicker();
-    expect(picker.update(scores(0, 0, 0, 0))).toBe('bottom-right');
-    expect(picker.update(scores(0, 0, 0, 0))).toBe('bottom-right');
+  it('switches only after 3 consecutive 10s decisions with >=40% improvement and 90s dwell', () => {
+    const picker = new PlacementPicker({ startedAt: 0 });
+    const equal = analysis({});
+    expect(picker.update(equal, 10_000)).toBe('bottom-right'); // initial = bottom-right
+    const better = analysis({ 'bottom-right': 10, 'bottom-left': 5 }); // 50% better
+    // decisions every 10s; 3 checks at 20, 30, 40 (dwell 30s < 90s -> no move)
+    expect(picker.update(better, 20_000)).toBe('bottom-right');
+    expect(picker.update(better, 25_000)).toBe('bottom-right'); // ignored: <10s since last decision
+    expect(picker.update(better, 30_000)).toBe('bottom-right');
+    expect(picker.update(better, 40_000)).toBe('bottom-right');
+    expect(picker.update(better, 50_000)).toBe('bottom-right');
+    expect(picker.update(better, 60_000)).toBe('bottom-right');
+    expect(picker.update(better, 70_000)).toBe('bottom-right');
+    expect(picker.update(better, 80_000)).toBe('bottom-right');
+    expect(picker.update(better, 90_000)).toBe('bottom-right');
+    // at 100s: dwell 90s passed and >=3 consecutive wins -> switch
+    expect(picker.update(better, 100_000)).toBe('bottom-left');
+    // after the move a new dwell begins: top-right cannot steal the panel before 190s
+    const better2 = analysis({ 'bottom-left': 10, 'top-right': 1 });
+    expect(picker.update(better2, 110_000)).toBe('bottom-left');
+    expect(picker.update(better2, 120_000)).toBe('bottom-left');
+    expect(picker.update(better2, 130_000)).toBe('bottom-left');
+    expect(picker.update(better2, 140_000)).toBe('bottom-left');
   });
 
-  it('switches after the better corner wins twice in a row', () => {
-    const picker = new PlacementPicker();
-    expect(picker.update(scores(10, 2, 8, 9))).toBe('bottom-right');
-    expect(picker.update(scores(10, 2, 8, 9))).toBe('bottom-left');
-    expect(picker.update(scores(10, 2, 8, 9))).toBe('bottom-left');
+  it('ignores improvements below 40% and resets streaks on a different challenger', () => {
+    const picker = new PlacementPicker({ startedAt: 0 });
+    expect(picker.update(analysis({}), 10_000)).toBe('bottom-right');
+    const weak = analysis({ 'bottom-right': 10, 'bottom-left': 7 }); // 30% better
+    for (let t = 20_000; t <= 120_000; t += 10_000) {
+      expect(picker.update(weak, t)).toBe('bottom-right');
+    }
+    // now bottom-left wins twice, then top-right wins once, then bottom-left must win 3 fresh times
+    const left = analysis({ 'bottom-right': 10, 'bottom-left': 2 });
+    const top = analysis({ 'bottom-right': 10, 'top-right': 1 });
+    picker.update(left, 130_000);
+    picker.update(left, 140_000);
+    expect(picker.update(top, 150_000)).toBe('bottom-right');
+    expect(picker.update(left, 160_000)).toBe('bottom-right'); // streak restarts at 1
+    expect(picker.update(left, 170_000)).toBe('bottom-right');
+    expect(picker.update(left, 180_000)).toBe('bottom-left'); // 3rd consecutive + dwell passed
   });
 
-  it('ignores small improvements and non-consecutive wins', () => {
-    const picker = new PlacementPicker('bottom-right', 0.2, 2);
-    expect(picker.update(scores(10, 9, 9.5, 10))).toBe('bottom-right'); // <20% better
-    expect(picker.update(scores(10, 5, 6, 10))).toBe('bottom-right'); // first win for bottom-left
-    expect(picker.update(scores(10, 9, 5, 10))).toBe('bottom-right'); // different challenger resets streak
-    expect(picker.update(scores(10, 9, 5, 10))).toBe('top-right'); // second consecutive win
+  it('leaves a webcam corner after 3 checks even before the 90s dwell, but not before 60s', () => {
+    const picker = new PlacementPicker({ startedAt: 0 });
+    expect(picker.update(analysis({}), 10_000)).toBe('bottom-right');
+    const cam = analysis(
+      { 'bottom-right': 1, 'bottom-left': 10, 'top-right': 12, 'top-left': 14 },
+      { 'bottom-right': true },
+    ); // current is a webcam; bottom-left is the best non-webcam one
+    expect(picker.update(cam, 20_000)).toBe('bottom-right'); // webcam streak 1
+    expect(picker.update(cam, 30_000)).toBe('bottom-right'); // streak 2
+    expect(picker.update(cam, 40_000)).toBe('bottom-right'); // streak 3, but only 30s since last move
+    expect(picker.update(cam, 50_000)).toBe('bottom-right'); // 40s
+    expect(picker.update(cam, 60_000)).toBe('bottom-right'); // 50s < 60s floor
+    expect(picker.update(cam, 70_000)).toBe('bottom-left'); // 60s floor + confirmed webcam -> immediate move
+    // after webcam move the 90s dwell applies again
+    expect(picker.update(cam, 80_000)).toBe('bottom-left');
   });
 
-  it('can reset to the default corner', () => {
-    const picker = new PlacementPicker('top-left');
-    picker.reset();
-    expect(picker.current).toBe('bottom-right');
+  it('does not move when every corner is classified as webcam during warm-up or later', () => {
+    const picker = new PlacementPicker({ startedAt: 0 });
+    const allCam = analysis({ 'top-left': 1, 'bottom-right': 5, 'top-right': 8, 'bottom-left': 9 },
+      { 'bottom-right': true, 'bottom-left': true, 'top-right': true, 'top-left': true });
+    expect(picker.update(allCam, 10_000)).toBe('top-left'); // calm list empty -> lowest score
+    expect(picker.update(allCam, 20_000)).toBe('top-left');
+    expect(picker.update(allCam, 30_000)).toBe('top-left');
   });
 });

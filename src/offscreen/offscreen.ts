@@ -8,10 +8,12 @@ import { overlayConfigFor, type OverlayConfig } from '../overlay/config';
 import { EmoteCache } from '../overlay/emoteCache';
 import { drawOverlay } from '../overlay/renderer';
 import {
-  computeCornerScores,
+  computeCornerAnalysis,
   panelDimensions,
   PlacementPicker,
+  updateMotionMap,
   type ChatPlacement,
+  type LumaFrame,
 } from '../overlay/placement';
 import { ChatBuffer } from '../recorder/chatBuffer';
 import { targetCanvasSize } from '../recorder/captureSize';
@@ -97,8 +99,10 @@ interface Session {
   placementPicker: PlacementPicker;
   analysisCanvas: HTMLCanvasElement | null;
   analysisCtx: CanvasRenderingContext2D | null;
-  prevLuma: Float32Array | null;
-  lastAnalysisAt: number;
+  motionMap: Float32Array | null;
+  firstSample: LumaFrame | null;
+  nextSampleAt: number;
+  secondSampleAt: number;
   chatActive: boolean;
   hls: HlsInstance | null;
   irc: IrcChatClient | null;
@@ -164,48 +168,72 @@ function setupOverlayCanvas(session: Session, width: number, height: number): vo
   session.overlayActive = false;
 }
 
+function captureLumaFrame(session: Session): LumaFrame | null {
+  if (!session.analysisCanvas) {
+    const analysis = document.createElement('canvas');
+    analysis.width = 128;
+    analysis.height = 72;
+    const analysisCtx = analysis.getContext('2d', { willReadFrequently: true });
+    if (!analysisCtx) return null;
+    session.analysisCanvas = analysis;
+    session.analysisCtx = analysisCtx;
+  }
+  const analysis = session.analysisCanvas;
+  const analysisCtx = session.analysisCtx;
+  if (!analysis || !analysisCtx) return null;
+  analysisCtx.drawImage(videoEl, 0, 0, analysis.width, analysis.height);
+  const pixels = analysisCtx.getImageData(0, 0, analysis.width, analysis.height).data;
+  const luma = new Float32Array(analysis.width * analysis.height);
+  for (let i = 0, j = 0; i < pixels.length; i += 4, j++) {
+    luma[j] = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+  }
+  return { width: analysis.width, height: analysis.height, luma };
+}
+
+/**
+ * Motion sampling every 1s: two frames ~200ms apart measure real movement
+ * (webcam) rather than scene changes; the rolling motion heatmap keeps moving
+ * regions flagged for ~10-15s. The picker itself only re-evaluates the
+ * position every 10s (and moves at most once per 90s / 60s webcam exception).
+ */
 function analyzeOverlayPlacement(session: Session, now: number): void {
-  if (now - session.lastAnalysisAt < 600) return;
-  session.lastAnalysisAt = now;
-  if (videoEl.readyState < 2 || videoEl.videoWidth <= 0 || videoEl.videoHeight <= 0) return;
   const cfg = session.cfg;
-  if (!cfg) return;
+  if (!cfg || videoEl.readyState < 2 || videoEl.videoWidth <= 0 || videoEl.videoHeight <= 0) return;
   try {
-    if (!session.analysisCanvas) {
-      const analysis = document.createElement('canvas');
-      analysis.width = 128;
-      analysis.height = 72;
-      const analysisCtx = analysis.getContext('2d', { willReadFrequently: true });
-      if (!analysisCtx) return;
-      session.analysisCanvas = analysis;
-      session.analysisCtx = analysisCtx;
+    if (session.secondSampleAt > 0 && session.firstSample) {
+      if (now < session.secondSampleAt) return;
+      const second = captureLumaFrame(session);
+      if (!second) return;
+      session.motionMap = updateMotionMap(session.firstSample, second, session.motionMap);
+      session.firstSample = null;
+      session.secondSampleAt = 0;
+      // Next pair starts ~800ms after this second frame: one pair per ~1s.
+      session.nextSampleAt = now + 800;
+      const panel = panelDimensions(cfg);
+      const analysis = computeCornerAnalysis(
+        second,
+        session.motionMap,
+        panel.width / canvasEl.width,
+        panel.height / canvasEl.height,
+      );
+      const before = session.placement;
+      const next = session.placementPicker.update(analysis, now);
+      if (next !== before) {
+        session.placement = next;
+        session.overlayBlocks = null;
+      }
+      return;
     }
-    const analysis = session.analysisCanvas;
-    const analysisCtx = session.analysisCtx;
-    if (!analysis || !analysisCtx) return;
-    analysisCtx.drawImage(videoEl, 0, 0, analysis.width, analysis.height);
-    const pixels = analysisCtx.getImageData(0, 0, analysis.width, analysis.height).data;
-    const luma = new Float32Array(analysis.width * analysis.height);
-    for (let i = 0, j = 0; i < pixels.length; i += 4, j++) {
-      luma[j] = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
-    }
-    const panel = panelDimensions(cfg);
-    const scores = computeCornerScores(
-      { width: analysis.width, height: analysis.height, luma },
-      session.prevLuma
-        ? { width: analysis.width, height: analysis.height, luma: session.prevLuma }
-        : null,
-      panel.width / canvasEl.width,
-      panel.height / canvasEl.height,
-    );
-    session.prevLuma = luma;
-    const next = session.placementPicker.update(scores);
-    if (next !== session.placement) {
-      session.placement = next;
-      session.overlayBlocks = null;
-    }
+    if (now < session.nextSampleAt) return;
+    const first = captureLumaFrame(session);
+    if (!first) return;
+    session.firstSample = first;
+    session.secondSampleAt = now + 200;
   } catch {
     // Placement analysis is best-effort; keep the current corner on failure.
+    session.firstSample = null;
+    session.secondSampleAt = 0;
+    session.nextSampleAt = now + 1000;
   }
 }
 
@@ -356,11 +384,13 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     overlayCfg: null,
     overlayActive: false,
     placement: 'bottom-right',
-    placementPicker: new PlacementPicker(),
+    placementPicker: new PlacementPicker({ startedAt: Date.now() }),
     analysisCanvas: null,
     analysisCtx: null,
-    prevLuma: null,
-    lastAnalysisAt: Date.now(),
+    motionMap: null,
+    firstSample: null,
+    nextSampleAt: Date.now() + 500,
+    secondSampleAt: 0,
     chatActive: false,
     hls: null,
     irc: null,
@@ -488,11 +518,13 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     overlayCfg: null,
     overlayActive: false,
     placement: 'bottom-right',
-    placementPicker: new PlacementPicker(),
+    placementPicker: new PlacementPicker({ startedAt: Date.now() }),
     analysisCanvas: null,
     analysisCtx: null,
-    prevLuma: null,
-    lastAnalysisAt: Date.now(),
+    motionMap: null,
+    firstSample: null,
+    nextSampleAt: Date.now() + 500,
+    secondSampleAt: 0,
     chatActive: false,
     hls: null,
     irc: null,
