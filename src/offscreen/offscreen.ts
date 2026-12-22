@@ -436,7 +436,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
 
   try {
     const [source, sevenTvEmotes, twitchBadges] = await Promise.all([
-      resolveHlsSource(msg.channel),
+      resolveHlsSource(msg.channel, undefined, msg.oauthToken),
       fetch7tvEmotes(msg.channel).catch(() => new Map<string, string>()),
       fetchTwitchBadges(msg.channel).catch(() => new Map()),
     ]);

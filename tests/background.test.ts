@@ -16,6 +16,7 @@ interface Harness {
   setDownloadFailure: (err: Error | null) => void;
   state: () => Promise<any>;
   startRecording: (tabId?: number, channel?: string) => Promise<any>;
+  setTwitchAuthToken: (token: string | null) => void;
 }
 
 const waitFor = async (pred: () => boolean | Promise<boolean>, timeout = 2000): Promise<void> => {
@@ -36,6 +37,7 @@ async function createHarness(): Promise<Harness> {
   const sentToTabs: Harness['sentToTabs'] = [];
   const downloads: Harness['downloads'] = [];
   const offscreenMessages: any[] = [];
+  let twitchAuthToken: string | null = null;
 
   let offscreenExists = false;
   let closedCount = 0;
@@ -98,6 +100,12 @@ async function createHarness(): Promise<Harness> {
       },
       onChanged: { addListener: (cb: Listener) => downloadListeners.push(cb) },
     },
+    cookies: {
+      get: async (details: { url: string; name: string }) => {
+        if (details.name === 'auth-token' && twitchAuthToken) return { value: twitchAuthToken };
+        return null;
+      },
+    },
   };
   (globalThis as any).chrome = fakeChrome;
 
@@ -144,6 +152,9 @@ async function createHarness(): Promise<Harness> {
     state: async () => (await dispatch({ target: 'background', type: 'GET_STATE' })).state,
     startRecording: async (tabId = 7, channel = 'caedrel') =>
       dispatch({ target: 'background', type: 'START', streamId: 'stream-1', tabId, channel }),
+    setTwitchAuthToken: (token) => {
+      twitchAuthToken = token;
+    },
   };
   return h;
 }
@@ -348,5 +359,32 @@ describe('background orchestration', () => {
     });
     expect(await h.sendPopup({ type: 'START_HLS', channel: 'shroud' })).toEqual({ ok: true });
     expect(await h.sendPopup({ type: 'START_HLS', channel: 'other' })).toEqual({ ok: false, error: 'Уже идёт запись' });
+  });
+
+  it('forwards the local Twitch auth-token cookie to offscreen for Turbo playback', async () => {
+    const h = await createHarness();
+    const seen: any[] = [];
+    h.setOffscreenResponder((msg) => {
+      seen.push(msg);
+      return { ok: true };
+    });
+    h.setTwitchAuthToken('oauth-token-1234567890');
+    expect(await h.sendPopup({ type: 'START_HLS', channel: 'shroud' })).toEqual({ ok: true });
+    expect(seen.find((m) => m.type === 'OFFSCREEN_START_HLS')).toMatchObject({
+      oauthToken: 'oauth-token-1234567890',
+    });
+  });
+
+  it('omits oauthToken when Twitch auth cookie is missing', async () => {
+    const h = await createHarness();
+    const seen: any[] = [];
+    h.setOffscreenResponder((msg) => {
+      seen.push(msg);
+      return { ok: true };
+    });
+    expect(await h.sendPopup({ type: 'START_HLS', channel: 'shroud' })).toEqual({ ok: true });
+    const startMsg = seen.find((m) => m.type === 'OFFSCREEN_START_HLS');
+    expect(startMsg).toBeTruthy();
+    expect('oauthToken' in startMsg).toBe(false);
   });
 });

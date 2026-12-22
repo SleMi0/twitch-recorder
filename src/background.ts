@@ -120,6 +120,24 @@ async function handleStart(req: Extract<BackgroundRequest, { type: 'START' }>): 
   }
 }
 
+/**
+ * Reads the logged-in Twitch web session token from the local browser cookie.
+ * It is only forwarded to the offscreen document for the PlaybackAccessToken
+ * request (Twitch Turbo/subscriptions) and is never persisted or logged.
+ */
+async function readTwitchAuthToken(): Promise<string | undefined> {
+  try {
+    const cookie = await chrome.cookies.get({
+      url: 'https://www.twitch.tv',
+      name: 'auth-token',
+    });
+    const token = cookie?.value?.trim();
+    return token && token.length >= 20 ? token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function handleStartHls(
   req: Extract<BackgroundRequest, { type: 'START_HLS' }>,
 ): Promise<OkResponse> {
@@ -143,6 +161,7 @@ async function handleStartHls(
 
   try {
     await ensureOffscreen();
+    const oauthToken = await readTwitchAuthToken();
     const res = await sendToOffscreen({
       target: 'offscreen',
       type: 'OFFSCREEN_START_HLS',
@@ -150,6 +169,7 @@ async function handleStartHls(
       channel,
       startedAt: next.startedAt,
       quality: req.quality,
+      ...(oauthToken ? { oauthToken } : {}),
     });
     if (res?.ok) {
       apply(stored, { type: 'REC_STARTED' });

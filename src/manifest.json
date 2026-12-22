@@ -20,7 +20,7 @@
     }
   },
   "background": { "service_worker": "background.js", "type": "module" },
-  "permissions": ["tabCapture", "activeTab", "offscreen", "storage", "unlimitedStorage", "downloads"],
+  "permissions": ["tabCapture", "activeTab", "offscreen", "storage", "unlimitedStorage", "downloads", "cookies"],
   "host_permissions": [
     "https://www.twitch.tv/*",
     "https://static-cdn.jtvnw.net/*",

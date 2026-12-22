@@ -67,6 +67,8 @@ export interface OffscreenStartHlsMessage {
   channel: string;
   startedAt: number;
   quality?: RecordingQuality;
+  /** Twitch OAuth token from the local auth-token cookie (Twitch Turbo/subs remove ads). */
+  oauthToken?: string;
 }
 export interface OffscreenStopMessage {
   target: 'offscreen';

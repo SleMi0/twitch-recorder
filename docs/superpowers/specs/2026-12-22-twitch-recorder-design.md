@@ -216,7 +216,14 @@ interface ChatMessage {
 
 ## Разрешения
 
-`tabCapture`, `activeTab`, `offscreen`, `storage`, `unlimitedStorage`, `downloads`.
+`tabCapture`, `activeTab`, `cookies`, `offscreen`, `storage`, `unlimitedStorage`, `downloads`.
+
+`cookies` + host permission `https://www.twitch.tv/*` нужны только чтобы
+прочитать локальную cookie `auth-token` для запроса `PlaybackAccessToken` с
+`Authorization: OAuth <token>`: Twitch Turbo и подписки на канал отдают
+поток без рекламных вставок. Токен не сохраняется и не логируется, уходит
+только в `gql.twitch.tv`; при ошибке/отсутствии входа используется анонимный
+токен (реклама остаётся).
 
 `activeTab` нужен для вызова `tabCapture.getMediaStreamId` из popup: Chrome
 требует, чтобы расширение было вызвано пользователем (клик по иконке).
