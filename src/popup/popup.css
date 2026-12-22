@@ -1,0 +1,10 @@
+body {
+  margin: 0;
+  font: 14px/1.4 "Segoe UI", sans-serif;
+}
+
+#app {
+  width: 320px;
+  padding: 12px;
+  box-sizing: border-box;
+}

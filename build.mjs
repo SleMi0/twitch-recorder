@@ -1,0 +1,53 @@
+import { build } from 'esbuild';
+import { cp, mkdir, rm } from 'node:fs/promises';
+
+const DIST = 'dist';
+
+await rm(DIST, { recursive: true, force: true });
+await mkdir(DIST, { recursive: true });
+
+const shared = {
+  bundle: true,
+  target: 'chrome116',
+  logLevel: 'warning',
+};
+
+await build({
+  ...shared,
+  entryPoints: {
+    background: 'src/background.ts',
+    'offscreen/offscreen': 'src/offscreen/offscreen.ts',
+    'popup/popup': 'src/popup/popup.ts',
+  },
+  outdir: DIST,
+  format: 'esm',
+});
+
+await build({
+  ...shared,
+  entryPoints: { content: 'src/content.ts' },
+  outdir: DIST,
+  format: 'iife',
+});
+
+// The esm entries are emitted under their source sub-folders; hoist them to dist root.
+const { rename } = await import('node:fs/promises');
+for (const [from, to] of [
+  ['offscreen/offscreen.js', 'offscreen.js'],
+  ['popup/popup.js', 'popup.js'],
+]) {
+  await rename(`${DIST}/${from}`, `${DIST}/${to}`);
+}
+await rm(`${DIST}/offscreen`, { recursive: true, force: true });
+await rm(`${DIST}/popup`, { recursive: true, force: true });
+
+for (const [from, to] of [
+  ['src/manifest.json', 'manifest.json'],
+  ['src/popup/popup.html', 'popup.html'],
+  ['src/popup/popup.css', 'popup.css'],
+  ['src/offscreen/offscreen.html', 'offscreen.html'],
+]) {
+  await cp(from, `${DIST}/${to}`);
+}
+
+console.log('Build OK: manifest.json, background.js, content.js, popup.js, popup.html, popup.css, offscreen.js, offscreen.html');
