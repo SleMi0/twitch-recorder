@@ -134,7 +134,10 @@ interface ChatMessage {
 
 ## Разрешения
 
-`tabCapture`, `offscreen`, `storage`, `unlimitedStorage`, `downloads`.
+`tabCapture`, `activeTab`, `offscreen`, `storage`, `unlimitedStorage`, `downloads`.
+
+`activeTab` нужен для вызова `tabCapture.getMediaStreamId` из popup: Chrome
+требует, чтобы расширение было вызвано пользователем (клик по иконке).
 
 Host permissions: `https://www.twitch.tv/*`,
 `https://static-cdn.jtvnw.net/*`, `https://cdn.7tv.app/*`,

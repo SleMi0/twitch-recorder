@@ -5,7 +5,7 @@
   "minimum_chrome_version": "116",
   "action": { "default_popup": "popup.html" },
   "background": { "service_worker": "background.js", "type": "module" },
-  "permissions": ["tabCapture", "offscreen", "storage", "unlimitedStorage", "downloads"],
+  "permissions": ["tabCapture", "activeTab", "offscreen", "storage", "unlimitedStorage", "downloads"],
   "host_permissions": [
     "https://www.twitch.tv/*",
     "https://static-cdn.jtvnw.net/*",

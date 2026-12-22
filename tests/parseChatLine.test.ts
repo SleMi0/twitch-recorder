@@ -26,4 +26,23 @@ describe('parseChatLine', () => {
   it('returns null when username or body is missing', () => {
     expect(parseChatLine(lines[2], 'm3', 3000)).toBeNull();
   });
+  it('parses mention fragments and real Twitch emote markup', () => {
+    const html =
+      '<div class="chat-line__message" data-a-target="chat-line-message">' +
+      '<span class="chat-author__display-name" data-a-target="chat-message-username" style="color: rgb(1, 2, 3);">Bob</span>' +
+      '<span data-a-target="chat-line-message-body" dir="auto">' +
+      '<span class="mention-fragment" data-a-target="chat-message-mention">@Caedrel</span>' +
+      '<span class="text-fragment" data-a-target="chat-message-text"> hi </span>' +
+      '<span class="chat-line__message--emote-button" data-a-target="emote-name"><img alt="&lt;3" class="image--MnE5S chat-line__message--emote" src="https://static-cdn.jtvnw.net/emoticons/v2/555555584/default/light/1.0"></span>' +
+      '</span></div>';
+    const el = new DOMParser().parseFromString(html, 'text/html').body.firstElementChild!;
+    expect(parseChatLine(el, 'm4', 4000)).toEqual({
+      id: 'm4', ts: 4000, author: 'Bob', color: 'rgb(1, 2, 3)',
+      parts: [
+        { type: 'text', text: '@Caedrel' },
+        { type: 'text', text: ' hi ' },
+        { type: 'emote', alt: '<3', src: 'https://static-cdn.jtvnw.net/emoticons/v2/555555584/default/light/1.0' },
+      ],
+    });
+  });
 });

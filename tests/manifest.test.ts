@@ -9,7 +9,7 @@ describe('manifest', () => {
   });
   it('declares permissions and hosts', () => {
     expect(manifest.permissions).toEqual(expect.arrayContaining([
-      'tabCapture', 'offscreen', 'storage', 'unlimitedStorage', 'downloads',
+      'tabCapture', 'activeTab', 'offscreen', 'storage', 'unlimitedStorage', 'downloads',
     ]));
     expect(manifest.host_permissions).toEqual(expect.arrayContaining([
       'https://www.twitch.tv/*',
