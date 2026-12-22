@@ -1,0 +1,163 @@
+# Twitch Recorder — дизайн (спецификация)
+
+Дата: 2026-12-22. Основано на ответах пользователя на уточняющие вопросы.
+
+## Цель
+
+Расширение Chrome (MV3) записывает текущую live-трансляцию Twitch с вкладки
+браузера в WebM и вжигает чат поверх видео.
+
+## Подтверждённые требования
+
+| Решение | Значение |
+| --- | --- |
+| Источник видео | `chrome.tabCapture` (то, что играет в плеере) |
+| Контейнер | WebM (`video/webm;codecs=vp9,opus` → `vp8,opus` → `video/webm`) |
+| Чат | Только вжигание в видео; отдельные файлы чата не сохраняются |
+| Контент | Только live-трансляции (без VOD и клипов) |
+| UI | Popup + offscreen-документ |
+| Платформа | Windows + Chrome (минимум Chrome 116) |
+| Параллельность | Одна активная запись |
+
+## Вне рамок (MVP)
+
+VOD/клипы, source-качество, native host, несколько одновременных записей,
+sidecar-файлы чата (JSONL/SRT/ASS), восстановление после падения браузера,
+экспорт в MP4.
+
+## Архитектура
+
+Компоненты:
+
+- **Popup** (`popup.html`, `src/popup/popup.ts`) — активная вкладка, кнопки
+  Start/Stop/Retry/Discard, статус и таймер. Вызывает
+  `chrome.tabCapture.getMediaStreamId({ targetTabId })` по клику Start.
+- **Service worker** (`background.js`) — оркестратор: чистая машина состояний
+  `sessionReducer`, создание offscreen-документа, пересылка команд, запуск
+  `chrome.downloads.download` и обработка `chrome.downloads.onChanged`.
+- **Offscreen-документ** (`offscreen.html`, `reasons: ['USER_MEDIA']`) —
+  захват потока вкладки, воспроизведение звука пользователю через
+  `AudioContext`, отрисовка кадров видео + чата на `<canvas>`, `MediaRecorder`,
+  запись чанков в OPFS.
+- **Content script** (`content.js` на `https://www.twitch.tv/*`) —
+  `ChatWatcher`: `MutationObserver` по DOM чата, парсинг новых строк в
+  `ChatMessage`, отправка в offscreen.
+
+Поток записи:
+
+1. Popup: `tabCapture.getMediaStreamId` → `START` в background.
+2. Background: `sessionReducer` (idle/saved → starting), создать offscreen,
+   `CHAT_START` во вкладку, `OFFSCREEN_START` в offscreen.
+3. Offscreen: `getUserMedia` с `chromeMediaSource: "tab"`, возврат звука через
+   `AudioContext`, `video.play()`, canvas размером с видео, `captureStream(30)`
+   + аудиодорожка → `MediaRecorder` (timeslice 2000 мс). Каждый чанк —
+   `ChunkStore.append`. Цикл отрисовки `setInterval` ~33 мс: кадр видео,
+   затем оверлей чата (`layoutOverlay` + `drawOverlay`).
+4. Stop (кнопка или событие `ended` у видеодорожки): `recorder.stop()` →
+   дождаться очереди записи чанков → `ChunkStore.finalize()` → blob URL →
+   `REC_SAVE_READY`.
+5. Background: `chrome.downloads.download({ url: blobUrl, filename,
+   conflictAction: 'uniquify', saveAs: false })`; по `complete` —
+   `OFFSCREEN_SAVE_DONE` (offscreen удаляет файл OPFS и отзывает URL), закрыть
+   offscreen, состояние `saved`. По ошибке/`interrupted` — `save_failed`,
+   файл в OPFS сохраняется для Retry/Discard.
+
+## Протокол сообщений
+
+Все `chrome.runtime.sendMessage` имеют поле `target`; получатель обрабатывает
+только свои сообщения.
+
+- Popup → background: `{ target: 'background', type: 'GET_STATE' }` →
+  `{ state: SessionState }`; `START` (`streamId`, `tabId`, `channel`) →
+  `{ ok: true } | { ok: false, error: string }`; `STOP`, `RETRY_SAVE`,
+  `DISCARD` → `{ ok: boolean }`.
+- Background → offscreen: `OFFSCREEN_START` (`sessionId`, `streamId`, `tabId`,
+  `channel`, `startedAt`) → `{ ok: true } | { ok: false, error }` (ответ после
+  старта `MediaRecorder`); `OFFSCREEN_STOP`; `OFFSCREEN_RETRY_SAVE`;
+  `OFFSCREEN_SAVE_DONE` (ответ после очистки); `OFFSCREEN_SAVE_FAILED`;
+  `OFFSCREEN_DISCARD` (ответ после удаления файла).
+- Background → content: `chrome.tabs.sendMessage(tabId, { type: 'CHAT_START',
+  sessionId })` и `{ type: 'CHAT_STOP' }`.
+- Content → offscreen: `{ target: 'offscreen', type: 'CHAT_MESSAGE',
+  sessionId, message: ChatMessage }`.
+- Offscreen → background: `REC_TRACK_ENDED { sessionId }`,
+  `REC_SAVE_READY { sessionId, blobUrl, filename, size }`,
+  `REC_ERROR { sessionId, message }`.
+
+## Данные
+
+```ts
+type ChatPart =
+  | { type: 'text'; text: string }
+  | { type: 'emote'; alt: string; src: string };
+
+interface ChatMessage {
+  id: string;
+  ts: number;          // Date.now() в момент получения строки
+  author: string;
+  color: string;       // CSS-цвет ника, по умолчанию '#ffffff'
+  parts: ChatPart[];
+}
+```
+
+- Состояние сессии: `SessionState` (`status`: `idle | starting | recording |
+  stopping | saving | saved | save_failed`) хранится в `chrome.storage.session`
+  вместе с `downloadId`; переживает перезапуск service worker, но не браузера.
+- Чанки записи: OPFS `recordings/<sessionId>.webm` (дозапись по смещению
+  `offset` через `createWritable({ keepExistingData: true })` + `seek`).
+- Готовый файл: `Downloads/twitch/<channel>-<YYYYMMDD-HHmmss>.webm` (локальное
+  время старта).
+
+## Ключевые решения
+
+- **Чат через DOM, не IRC.** Вжигание требует того же вида, что на экране
+  (7TV/BTTV/FFZ, badges); IRC их не содержит. Селекторы изолированы в
+  `src/chat/selectors.ts`; при изменении вёрстки Twitch правится один файл.
+- **Композиция на canvas.** `MediaRecorder` не умеет накладывать оверлей;
+  рисуем видео и чат в один canvas и кодируем `canvas.captureStream()` +
+  аудиодорожка исходного потока.
+- **Цикл отрисовки через `setInterval`.** `requestAnimationFrame` в скрытом
+  offscreen-документе не гарантирован; `drawImage(video)` работает.
+- **Буфер чата ограничен** последними 200 сообщениями (защита от рейдов).
+- **Оверлей:** правый нижний угол, ширина до 34% кадра, шрифт ~2.4% высоты,
+  TTL 20 с, затухание 1.5 с, не более 16 строк; emote — квадрат со стороной
+  `fontSize`, при недоступности картинки рисуется `alt`.
+- **Сохранение через `chrome.downloads`** с blob URL, созданным в offscreen:
+  offscreen не имеет доступа к `chrome.downloads`, а service worker не может
+  создать blob URL; передача URL строкой между ними работает, пока offscreen
+  жив.
+- **Видео 30 fps** (`FPS = 30`), битрейт 6 Мбит/с видео, 128 кбит/с аудио.
+- **Хранение emote-картинок:** `fetch` из offscreen с host permissions на
+  `static-cdn.jtvnw.net`, `cdn.7tv.app`, `cdn.betterttv.net`,
+  `cdn.frankerfacez.com`, затем `createImageBitmap`; кэш с дедупликацией и
+  лимитом 500 записей.
+
+## Разрешения
+
+`tabCapture`, `offscreen`, `storage`, `unlimitedStorage`, `downloads`.
+
+Host permissions: `https://www.twitch.tv/*`,
+`https://static-cdn.jtvnw.net/*`, `https://cdn.7tv.app/*`,
+`https://cdn.betterttv.net/*`, `https://cdn.frankerfacez.com/*`.
+
+## Известные ограничения
+
+- Качество — как играет плеер; перекодирование, 30 fps.
+- Вкладка должна оставаться открытой; закрытие/уход со страницы завершают
+  запись и запускают автосохранение.
+- Реклама и DRM-контент: защищённое содержимое не захватывается.
+- Запись чужих трансляций — только для личного использования.
+
+## Ручная проверка (E2E)
+
+1. Загрузка `dist/` распакованным расширением в Chrome ≥ 116.
+2. Live-канал Twitch, 1080p: Start → звук слышен, таймер идёт, чат с
+   текстом и emote виден в записи.
+3. Stop → файл в `Downloads/twitch/`, воспроизводится со звуком и чатом.
+4. Закрыть вкладку во время записи → файл всё равно сохраняется.
+5. Остановить service worker в `chrome://extensions` во время записи → popup
+   показывает запись, Stop работает.
+6. Чат отсутствует/не найден → запись идёт без оверлея.
+7. Сеть пропала после старта → emote рисуется текстом (`alt`), запись не
+   падает.
+8. Повторный Start во время записи → ошибка «busy», вторая запись не стартует.
