@@ -1,4 +1,5 @@
-import type { ChatMessage, ChatPart } from '../shared/types';
+import type { ChatBadge, ChatMessage, ChatPart } from '../shared/types';
+import type { BadgeResolver } from './twitchBadges';
 
 const EMOTE_BASE = 'https://static-cdn.jtvnw.net/emoticons/v2';
 
@@ -85,6 +86,7 @@ export function parseIrcLine(
   ts: number,
   nextId: () => string,
   resolveEmote?: EmoteResolver,
+  resolveBadge?: BadgeResolver,
 ): IrcEvent {
   let rest = line.replace(/\r?\n$/, '');
   const tags: Record<string, string> = {};
@@ -125,9 +127,27 @@ export function parseIrcLine(
 
   const author = tags['display-name'] || nick || 'unknown';
   const color = tags.color ? `#${tags.color.replace(/^#/, '')}` : '#ffffff';
+  const badges: ChatBadge[] = [];
+  if (resolveBadge && tags.badges) {
+    for (const pair of tags.badges.split(',')) {
+      const [setId, version = ''] = pair.split('/');
+      if (!setId) continue;
+      const badge = resolveBadge(setId, version);
+      if (badge) badges.push(badge);
+    }
+  }
+  const userId = tags['user-id'] || undefined;
   return {
     type: 'message',
-    message: { id: nextId(), ts, author, color, parts },
+    message: {
+      id: nextId(),
+      ts,
+      author,
+      color,
+      parts,
+      ...(badges.length ? { badges } : {}),
+      ...(userId ? { userId } : {}),
+    },
   };
 }
 
@@ -149,6 +169,7 @@ export class IrcChatClient {
     private readonly onMessage: (message: ChatMessage) => void,
     private readonly socketFactory: (url: string) => IrcSocketLike = (url) => new WebSocket(url) as unknown as IrcSocketLike,
     private readonly resolveEmote?: EmoteResolver,
+    private readonly resolveBadge?: BadgeResolver,
   ) {}
 
   connect(): void {
@@ -165,7 +186,7 @@ export class IrcChatClient {
       if (this.closed) return;
       for (const line of String(event.data).split(/\r?\n/)) {
         if (!line) continue;
-        const ev = parseIrcLine(line, Date.now(), () => crypto.randomUUID(), this.resolveEmote);
+        const ev = parseIrcLine(line, Date.now(), () => crypto.randomUUID(), this.resolveEmote, this.resolveBadge);
         if (ev.type === 'ping') {
           try {
             socket.send(`PONG :${ev.token}`);

@@ -1,9 +1,9 @@
-import type { ChatMessage } from '../shared/types';
+import type { ChatMessage, NickPaint } from '../shared/types';
 import type { OverlayConfig } from './config';
 
 export type OverlayToken =
-  | { type: 'text'; text: string; color: string }
-  | { type: 'emote'; alt: string; src: string };
+  | { type: 'text'; text: string; color: string; paint?: NickPaint }
+  | { type: 'emote'; alt: string; src: string; badge?: boolean };
 
 export interface OverlayLine {
   tokens: OverlayToken[];
@@ -72,7 +72,18 @@ function wrapMessage(
     }
   };
 
-  pushAtom({ type: 'text', text: `${msg.author}: `, color: msg.color }, measure(`${msg.author}: `, cfg.fontSize));
+  for (const badge of msg.badges ?? []) {
+    pushAtom({ type: 'emote', alt: badge.alt, src: badge.url, badge: true }, cfg.fontSize);
+  }
+  pushAtom(
+    {
+      type: 'text',
+      text: `${msg.author}: `,
+      color: msg.color,
+      ...(msg.paint ? { paint: msg.paint } : {}),
+    },
+    measure(`${msg.author}: `, cfg.fontSize),
+  );
 
   for (const part of msg.parts) {
     if (part.type === 'emote') {
@@ -108,6 +119,10 @@ export function layoutOverlay(
     const width = Math.max(...lines.map((l) => l.width)) + 2 * cfg.padding;
     visible.push({ id: msg.id, lines, width, opacity });
   }
+
+  // All visible blocks share one column width so their left/right edges line up.
+  const columnWidth = Math.max(...visible.map((block) => block.width));
+  for (const block of visible) block.width = columnWidth;
 
   // Keep whole messages from newest to oldest while the line budget allows.
   const kept: OverlayBlock[] = [];

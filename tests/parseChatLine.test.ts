@@ -26,6 +26,18 @@ describe('parseChatLine', () => {
   it('returns null when username or body is missing', () => {
     expect(parseChatLine(lines[2], 'm3', 3000)).toBeNull();
   });
+  it('extracts Twitch badges from the username area (tab mode)', () => {
+    const html =
+      '<div class="chat-line__message" data-a-target="chat-line-message">' +
+      '<button data-a-target="chat-badge"><img alt="Moderator" class="chat-badge" src="https://static-cdn.jtvnw.net/badges/v1/mod/2"></button>' +
+      '<button data-a-target="chat-message-username">Bob</button>' +
+      '<span data-a-target="chat-line-message-body"><span class="text-fragment">hi</span></span></div>';
+    const el = new DOMParser().parseFromString(html, 'text/html').body.firstElementChild!;
+    expect(parseChatLine(el, 'm6', 6000)?.badges).toEqual([
+      { alt: 'Moderator', url: 'https://static-cdn.jtvnw.net/badges/v1/mod/2' },
+    ]);
+  });
+
   it('parses third-party emote images injected into the message body (tab mode)', () => {
     const html =
       '<div class="chat-line__message" data-a-target="chat-line-message">' +

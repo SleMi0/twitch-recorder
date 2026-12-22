@@ -1,6 +1,8 @@
 import { IrcChatClient } from '../chat/irc';
 import { fetch7tvEmotes } from '../chat/sevenTv';
 import { ChatSyncQueue, estimateChatDelaySeconds } from '../chat/syncQueue';
+import { SevenTvCosmeticsService } from '../chat/cosmetics';
+import { fetchTwitchBadges, resolveBadge } from '../chat/twitchBadges';
 import { drawFrame } from '../recorder/compositor';
 import { overlayConfigFor, type OverlayConfig } from '../overlay/config';
 import { EmoteCache } from '../overlay/emoteCache';
@@ -45,6 +47,7 @@ const context: CanvasRenderingContext2D = ctx;
 
 const emoteCache = new EmoteCache();
 const buffer = new ChatBuffer(CHAT_BUFFER_LIMIT);
+const cosmeticsService = new SevenTvCosmeticsService();
 
 // Created lazily for tabless HLS mode: routes the hidden <video> audio into a
 // MediaStreamDestination only (never to ctx.destination), so it is recorded
@@ -372,9 +375,10 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
   current = session;
 
   try {
-    const [source, sevenTvEmotes] = await Promise.all([
+    const [source, sevenTvEmotes, twitchBadges] = await Promise.all([
       resolveHlsSource(msg.channel),
       fetch7tvEmotes(msg.channel).catch(() => new Map<string, string>()),
+      fetchTwitchBadges(msg.channel).catch(() => new Map()),
     ]);
 
     const { ctx: audioCtx, source: mediaSource } = getMediaAudio();
@@ -474,10 +478,21 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
           // message until the recorded video timeline reaches its live moment.
           const delay = estimateChatDelaySeconds(session.hls ?? {}, Date.now());
           session.pendingChat?.enqueue(message, videoEl.currentTime, delay);
+          if (message.userId) {
+            void cosmeticsService.lookup(message.userId).then((style) => {
+              if (!style) return;
+              if (style.badge) message.badges = [style.badge, ...(message.badges ?? [])];
+              if (style.paint) message.paint = style.paint;
+              if (current === session && session.phase === 'recording') {
+                session.layoutCache.invalidate();
+              }
+            });
+          }
         }
       },
       undefined,
       (name) => sevenTvEmotes.get(name) ?? null,
+      (setId, version) => resolveBadge(twitchBadges, setId, version),
     );
     session.irc = irc;
     irc.connect();

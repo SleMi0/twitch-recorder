@@ -94,6 +94,38 @@ describe('IRC chat parser', () => {
     });
   });
 
+  it('parses user-id and Twitch badges from tags with a badge resolver', () => {
+    const line =
+      '@badges=moderator/1,subscriber/12,bogus/9;color=#E8FCFF;display-name=wMRnw;user-id=665637389 ' +
+      ':wmrnw!wmrnw@wmrnw.tmi.twitch.tv PRIVMSG #dangerlyoha :hello';
+    const ev = parseIrcLine(
+      line,
+      99,
+      () => 'm1',
+      undefined,
+      (setId, version) =>
+        setId === 'moderator'
+          ? { alt: 'Moderator', url: 'https://cdn/mod/2' }
+          : setId === 'subscriber' && version === '12'
+            ? { alt: 'Sub', url: 'https://cdn/sub/1' }
+            : null,
+    );
+    expect(ev).toMatchObject({
+      type: 'message',
+      message: {
+        id: 'm1',
+        author: 'wMRnw',
+        color: '#E8FCFF',
+        userId: '665637389',
+        badges: [
+          { alt: 'Moderator', url: 'https://cdn/mod/2' },
+          { alt: 'Sub', url: 'https://cdn/sub/1' },
+        ],
+        parts: [{ type: 'text', text: 'hello' }],
+      },
+    });
+  });
+
   it('keeps native Twitch emotes untouched when a 7TV resolver is active', () => {
     const resolver = (name: string) => (name === 'Kappa' ? 'https://wrong' : null);
     const ev = parseIrcLine(

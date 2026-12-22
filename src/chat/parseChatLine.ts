@@ -1,5 +1,8 @@
-import type { ChatMessage, ChatPart } from '../shared/types';
+import type { ChatBadge, ChatMessage, ChatPart } from '../shared/types';
 import { CHAT_SELECTORS } from './selectors';
+
+const BADGE_SELECTOR =
+  'img.chat-badge, [data-a-target="chat-badge"] img, img[class*="seventv-badge"], [class*="seventv-badge"] img';
 
 export function parseChatLine(line: Element, id: string, ts: number): ChatMessage | null {
   const usernameEl = line.querySelector(CHAT_SELECTORS.username);
@@ -22,5 +25,12 @@ export function parseChatLine(line: Element, id: string, ts: number): ChatMessag
   }
 
   if (parts.length === 0) return null;
-  return { id, ts, author, color, parts };
+
+  const badges: ChatBadge[] = [];
+  for (const img of line.querySelectorAll(BADGE_SELECTOR)) {
+    const url = img.getAttribute('src');
+    if (!url) continue;
+    badges.push({ alt: img.getAttribute('alt') ?? '', url });
+  }
+  return { id, ts, author, color, parts, ...(badges.length ? { badges } : {}) };
 }

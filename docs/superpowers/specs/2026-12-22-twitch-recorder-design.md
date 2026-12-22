@@ -172,9 +172,18 @@ interface ChatMessage {
   `7tv.io/v3/emote-sets/global` + активный набор канала
   `7tv.io/v3/users/twitch/<id>` (2x.webp с CDN 7TV); IRC-слова, совпадающие с
   именами emote, заменяются на emote-части (`applyThirdPartyEmotes`).
-  Ограничения: без badges и BTTV/FFZ; 7TV-смайлы только по словам из IRC;
-  zero-width 7TV-смайлы рисуются как обычными картинками
-  (без наложения), команды `/me` поддерживаются. Синхронизация чата:
+  В режиме без вкладки: Twitch-бейджи (`GlobalBadges` + `ChatList_Badges`
+  через GQL, картинки `image2x` → `static-cdn.jtvnw.net`), цвета ников из
+  тега `color`; 7TV-косметика через `user-id` (v3 `users/twitch/<id>` →
+  v4 GraphQL `style`: `activePaint` — solid, linear/radial gradient, image,
+  `shadows`; `activeBadge` — 2x.webp). `SevenTvCosmeticsService` кэширует
+  ответы и ограничивает параллельность (4). Рендерер: единая ширина колонки
+  для всех видимых сообщений (выровненные края), промежутки между блоками,
+  скруглённый фон, бейджи 0.92×fontSize, градиентная/теневая заливка ника
+  только для токена автора. В режиме вкладки бейджи и emote-картинки (включая
+  вставленные 7TV/BTTV/FFZ-расширениями) берутся из DOM; 7TV-краски ников в
+  DOM-режиме не разбираются. Ограничения: BTTV/FFZ в IRC-режиме, zero-width
+  7TV-смайлы рисуются как обычные; 7TV-смайлы только по словам из IRC; Синхронизация чата:
   IRC приходит почти в реальном времени, а HLS-воспроизведение отстаёт от
   эфира (в замере ~8.9 с). `ChatSyncQueue` держит сообщения до момента, когда
   медиа-таймлайн (`video.currentTime`) дойдёт до позиции `currentTime +

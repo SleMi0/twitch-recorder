@@ -57,6 +57,28 @@ describe('layoutOverlay', () => {
     expect(block.width).toBe(block.lines[0].width + 2 * cfg.padding);
   });
 
+  it('prefixes badges and applies nick paint to the author token only', () => {
+    const paint = { layers: [{ type: 'solid' as const, color: '#ff0000' }], shadows: [] };
+    const m: ChatMessage = {
+      id: 'b1', ts: 1, author: 'a', color: '#fff',
+      badges: [{ alt: 'Mod', url: 'https://cdn/mod/2' }],
+      paint,
+      parts: [{ type: 'text', text: 'hi' }],
+    };
+    const [block] = layoutOverlay([m], 1, cfg, measure);
+    expect(block.lines[0].tokens[0]).toEqual({ type: 'emote', alt: 'Mod', src: 'https://cdn/mod/2', badge: true });
+    expect(block.lines[0].tokens[1]).toEqual({ type: 'text', text: 'a: ', color: '#fff', paint });
+    expect(block.lines[0].tokens[2]).toEqual({ type: 'text', text: 'hi', color: '#ffffff' });
+  });
+
+  it('aligns all visible blocks to the same column width', () => {
+    const msgs = [msg('short', 1000, 'x'), msg('long', 1000, 'a much longer message')];
+    const blocks = layoutOverlay(msgs, 1000, cfg, measure);
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0].width).toBe(blocks[1].width);
+    expect(blocks[0].width).toBe(Math.max(...blocks.map((b) => b.width)));
+  });
+
   it('wraps a long unavailable emote alt within maxWidth', () => {
     const m: ChatMessage = { id: 'e', ts: 1, author: 'a', color: '#fff', parts: [{ type: 'emote', alt: 'SuperLongEmoteName', src: 'https://x/k' }] };
     const [block] = layoutOverlay([m], 1, cfg, measure, () => false);
