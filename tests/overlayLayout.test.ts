@@ -14,7 +14,7 @@ const msg = (id: string, ts: number, text: string, author = 'a', color = '#ff000
 describe('overlayConfigFor', () => {
   it('scales with 1920x1080', () => {
     expect(overlayConfigFor(1920, 1080)).toEqual({
-      fontSize: 26, lineHeight: 35, maxWidth: 653, marginRight: 19, marginBottom: 22,
+      fontSize: 26, lineHeight: 35, maxWidth: 653, marginRight: 0, marginBottom: 22,
       padding: 10, ttlMs: 20000, fadeMs: 1500, maxLines: 10,
     });
   });

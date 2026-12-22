@@ -1,6 +1,7 @@
 import type { PaintLayer } from '../shared/types';
 import type { OverlayConfig } from './config';
 import type { OverlayBlock, OverlayToken } from './layout';
+import { panelDimensions, panelRect, type ChatPlacement } from './placement';
 
 export type EmoteLookup = (src: string) => ImageBitmap | null;
 
@@ -120,17 +121,21 @@ export function drawOverlay(
   canvasWidth: number,
   canvasHeight: number,
   forcePanel = false,
+  placement: ChatPlacement = 'bottom-right',
 ): void {
   if (blocks.length === 0 && !forcePanel) return;
 
   const gap = Math.max(2, Math.round(cfg.fontSize * 0.2));
-  const innerPad = Math.max(2, Math.round(cfg.padding * 0.5));
-  const panelWidth = cfg.maxWidth + 2 * cfg.padding;
-  const panelHeight =
-    cfg.maxLines * cfg.lineHeight + (cfg.maxLines - 1) * gap + innerPad * 2;
-  const panelX = canvasWidth - cfg.marginRight - panelWidth;
-  const panelY = canvasHeight - cfg.marginBottom - panelHeight;
+  const rect = panelRect(cfg, placement, canvasWidth, canvasHeight);
+  const panelX = rect.x;
+  const panelY = rect.y;
+  const panelWidth = rect.width;
+  const panelHeight = rect.height;
   const radius = Math.min(8, Math.max(0, cfg.padding));
+  const flushRight = placement === 'bottom-right' || placement === 'top-right';
+  const radii: [number, number, number, number] = flushRight
+    ? [radius, 0, 0, radius]
+    : [0, radius, radius, 0];
 
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
@@ -139,7 +144,7 @@ export function drawOverlay(
   ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
   if (typeof (ctx as unknown as { roundRect?: unknown }).roundRect === 'function') {
     ctx.beginPath();
-    ctx.roundRect(panelX, panelY, panelWidth, panelHeight, radius);
+    ctx.roundRect(panelX, panelY, panelWidth, panelHeight, radii);
     ctx.fill();
   } else {
     ctx.fillRect(panelX, panelY, panelWidth, panelHeight);
@@ -147,6 +152,7 @@ export function drawOverlay(
 
   if (blocks.length === 0) return;
 
+  const innerPad = Math.max(2, Math.round(cfg.padding * 0.5));
   const totalHeight =
     blocks.reduce((n, b) => n + b.lines.length * cfg.lineHeight, 0) + gap * (blocks.length - 1);
   let y = panelY + panelHeight - innerPad - totalHeight;

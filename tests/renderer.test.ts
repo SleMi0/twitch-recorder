@@ -50,6 +50,16 @@ describe('drawOverlay', () => {
     expect(oneMsgCtx.fillRect).toHaveBeenCalledWith(expectedX, expectedY, expectedWidth, expectedHeight);
   });
 
+  it('places the same fixed panel in the chosen corner', () => {
+    const ctx = fakeCtx();
+    drawOverlay(ctx as any, cfg, [], () => null, 400, 300, true, 'top-left');
+    expect(ctx.fillRect).toHaveBeenCalledTimes(1);
+    expect(ctx.fillRect).toHaveBeenCalledWith(cfg.marginRight, cfg.marginBottom, cfg.maxWidth + 2 * cfg.padding, expect.any(Number));
+    const ctx2 = fakeCtx();
+    drawOverlay(ctx2 as any, cfg, [], () => null, 400, 300, true, 'top-right');
+    expect(ctx2.fillRect).toHaveBeenCalledWith(400 - cfg.marginRight - (cfg.maxWidth + 2 * cfg.padding), cfg.marginBottom, cfg.maxWidth + 2 * cfg.padding, expect.any(Number));
+  });
+
   it('paints nick gradients with shadows and draws badge images smaller than emote squares', () => {
     const ctx: any = {
       ...fakeCtx(),

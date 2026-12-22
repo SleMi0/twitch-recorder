@@ -7,6 +7,12 @@ import { drawCompositedFrame } from '../recorder/compositor';
 import { overlayConfigFor, type OverlayConfig } from '../overlay/config';
 import { EmoteCache } from '../overlay/emoteCache';
 import { drawOverlay } from '../overlay/renderer';
+import {
+  computeCornerScores,
+  panelDimensions,
+  PlacementPicker,
+  type ChatPlacement,
+} from '../overlay/placement';
 import { ChatBuffer } from '../recorder/chatBuffer';
 import { targetCanvasSize } from '../recorder/captureSize';
 import { resolveHlsSource } from '../recorder/hlsSource';
@@ -87,6 +93,12 @@ interface Session {
   overlayBlocks: unknown;
   overlayCfg: OverlayConfig | null;
   overlayActive: boolean;
+  placement: ChatPlacement;
+  placementPicker: PlacementPicker;
+  analysisCanvas: HTMLCanvasElement | null;
+  analysisCtx: CanvasRenderingContext2D | null;
+  prevLuma: Float32Array | null;
+  lastAnalysisAt: number;
   chatActive: boolean;
   hls: HlsInstance | null;
   irc: IrcChatClient | null;
@@ -152,11 +164,58 @@ function setupOverlayCanvas(session: Session, width: number, height: number): vo
   session.overlayActive = false;
 }
 
+function analyzeOverlayPlacement(session: Session, now: number): void {
+  if (now - session.lastAnalysisAt < 600) return;
+  session.lastAnalysisAt = now;
+  if (videoEl.readyState < 2 || videoEl.videoWidth <= 0 || videoEl.videoHeight <= 0) return;
+  const cfg = session.cfg;
+  if (!cfg) return;
+  try {
+    if (!session.analysisCanvas) {
+      const analysis = document.createElement('canvas');
+      analysis.width = 128;
+      analysis.height = 72;
+      const analysisCtx = analysis.getContext('2d', { willReadFrequently: true });
+      if (!analysisCtx) return;
+      session.analysisCanvas = analysis;
+      session.analysisCtx = analysisCtx;
+    }
+    const analysis = session.analysisCanvas;
+    const analysisCtx = session.analysisCtx;
+    if (!analysis || !analysisCtx) return;
+    analysisCtx.drawImage(videoEl, 0, 0, analysis.width, analysis.height);
+    const pixels = analysisCtx.getImageData(0, 0, analysis.width, analysis.height).data;
+    const luma = new Float32Array(analysis.width * analysis.height);
+    for (let i = 0, j = 0; i < pixels.length; i += 4, j++) {
+      luma[j] = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+    }
+    const panel = panelDimensions(cfg);
+    const scores = computeCornerScores(
+      { width: analysis.width, height: analysis.height, luma },
+      session.prevLuma
+        ? { width: analysis.width, height: analysis.height, luma: session.prevLuma }
+        : null,
+      panel.width / canvasEl.width,
+      panel.height / canvasEl.height,
+    );
+    session.prevLuma = luma;
+    const next = session.placementPicker.update(scores);
+    if (next !== session.placement) {
+      session.placement = next;
+      session.overlayBlocks = null;
+    }
+  } catch {
+    // Placement analysis is best-effort; keep the current corner on failure.
+  }
+}
+
 function drawTick(session: Session): void {
   try {
     if (!session.cfg) return;
+    const now = Date.now();
     // Canvas resolution is fixed for the whole recording so the chat overlay
     // keeps exactly the same size even if the source video changes size.
+    analyzeOverlayPlacement(session, now);
     if (session.pendingChat) {
       const released = session.pendingChat.release(videoEl.currentTime, Date.now());
       if (released.length > 0) {
@@ -199,6 +258,7 @@ function drawTick(session: Session): void {
           overlay.width,
           overlay.height,
           session.chatActive,
+          session.placement,
         );
         session.overlayBlocks = blocks;
         session.overlayActive = session.chatActive;
@@ -295,6 +355,12 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     overlayBlocks: null,
     overlayCfg: null,
     overlayActive: false,
+    placement: 'bottom-right',
+    placementPicker: new PlacementPicker(),
+    analysisCanvas: null,
+    analysisCtx: null,
+    prevLuma: null,
+    lastAnalysisAt: Date.now(),
     chatActive: false,
     hls: null,
     irc: null,
@@ -421,6 +487,12 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     overlayBlocks: null,
     overlayCfg: null,
     overlayActive: false,
+    placement: 'bottom-right',
+    placementPicker: new PlacementPicker(),
+    analysisCanvas: null,
+    analysisCtx: null,
+    prevLuma: null,
+    lastAnalysisAt: Date.now(),
     chatActive: false,
     hls: null,
     irc: null,

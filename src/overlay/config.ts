@@ -17,7 +17,8 @@ export function overlayConfigFor(width: number, height: number): OverlayConfig {
     fontSize,
     lineHeight,
     maxWidth: Math.round(width * 0.34),
-    marginRight: Math.round(width * 0.01),
+    // No gap between the chat panel and the screen edge it is placed against.
+    marginRight: 0,
     marginBottom: Math.round(height * 0.02),
     padding: Math.round(fontSize * 0.4),
     ttlMs: 20000,
