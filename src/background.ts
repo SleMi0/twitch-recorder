@@ -1,1 +1,315 @@
-export {};
+import {
+  IDLE_SESSION,
+  sessionReducer,
+  type SessionEvent,
+  type SessionState,
+} from './shared/session';
+import type {
+  BackgroundRequest,
+  GetStateResponse,
+  OffscreenIncoming,
+  OffscreenNotification,
+  OkResponse,
+} from './shared/messages';
+
+interface StoredState {
+  session: SessionState;
+  downloadId?: number;
+}
+
+const OFFSCREEN_JUSTIFICATION = 'Запись вкладки Twitch с чатом';
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+async function load(): Promise<StoredState> {
+  const data = await chrome.storage.session.get(['session', 'downloadId']);
+  const session = (data.session as SessionState | undefined) ?? IDLE_SESSION;
+  const downloadId = typeof data.downloadId === 'number' ? data.downloadId : undefined;
+  return { session, downloadId };
+}
+
+async function persist(stored: StoredState): Promise<void> {
+  await chrome.storage.session.set({
+    session: stored.session,
+    downloadId: stored.downloadId ?? null,
+  });
+}
+
+let queue: Promise<unknown> = Promise.resolve();
+
+function enqueue<T>(fn: () => Promise<T>): Promise<T> {
+  const run = queue.then(fn, fn);
+  queue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+async function ensureOffscreen(): Promise<void> {
+  const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+  if (contexts.length > 0) return;
+  await chrome.offscreen.createDocument({
+    url: 'offscreen.html',
+    reasons: ['USER_MEDIA'],
+    justification: OFFSCREEN_JUSTIFICATION,
+  });
+}
+
+function sendChatStop(tabId: number | undefined): void {
+  if (tabId === undefined) return;
+  void chrome.tabs.sendMessage(tabId, { type: 'CHAT_STOP' }).catch(() => {});
+}
+
+async function sendToOffscreen(message: OffscreenIncoming): Promise<OkResponse | undefined> {
+  return (await chrome.runtime.sendMessage(message)) as OkResponse | undefined;
+}
+
+function apply(stored: StoredState, event: SessionEvent): SessionState {
+  stored.session = sessionReducer(stored.session, event);
+  return stored.session;
+}
+
+async function handleStart(req: Extract<BackgroundRequest, { type: 'START' }>): Promise<OkResponse> {
+  const stored = await load();
+  const next = sessionReducer(stored.session, {
+    type: 'START',
+    sessionId: crypto.randomUUID(),
+    tabId: req.tabId,
+    channel: req.channel,
+    startedAt: Date.now(),
+  });
+  if (next.status !== 'starting' || !next.sessionId || next.startedAt === undefined) {
+    return { ok: false, error: 'Уже идёт запись' };
+  }
+  const sessionId = next.sessionId;
+  stored.session = next;
+  stored.downloadId = undefined;
+  await persist(stored);
+
+  try {
+    await ensureOffscreen();
+    void chrome.tabs.sendMessage(req.tabId, { type: 'CHAT_START', sessionId }).catch(() => {});
+    const res = await sendToOffscreen({
+      target: 'offscreen',
+      type: 'OFFSCREEN_START',
+      sessionId,
+      streamId: req.streamId,
+      tabId: req.tabId,
+      channel: req.channel,
+      startedAt: next.startedAt,
+    });
+    if (res?.ok) {
+      apply(stored, { type: 'REC_STARTED' });
+      await persist(stored);
+      return { ok: true };
+    }
+    const error = res?.error ?? 'Не удалось запустить запись';
+    apply(stored, { type: 'START_FAILED', error });
+    await persist(stored);
+    return { ok: false, error };
+  } catch (err) {
+    const error = errorText(err);
+    apply(stored, { type: 'START_FAILED', error });
+    await persist(stored);
+    return { ok: false, error };
+  }
+}
+
+async function handleStop(): Promise<OkResponse> {
+  const stored = await load();
+  if (stored.session.status !== 'recording') return { ok: false };
+  apply(stored, { type: 'STOP' });
+  await persist(stored);
+  sendChatStop(stored.session.tabId);
+  void sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_STOP' }).catch(() => {});
+  return { ok: true };
+}
+
+async function handleRetrySave(): Promise<OkResponse> {
+  const stored = await load();
+  if (stored.session.status !== 'save_failed') return { ok: false };
+  apply(stored, { type: 'RETRY' });
+  await persist(stored);
+  try {
+    const res = await sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_RETRY_SAVE' });
+    if (res?.ok) return { ok: true };
+    const error = res?.error ?? 'Не удалось повторить сохранение';
+    apply(stored, { type: 'SAVE_FAILED', error });
+    await persist(stored);
+    return { ok: false, error };
+  } catch (err) {
+    const error = errorText(err);
+    apply(stored, { type: 'SAVE_FAILED', error });
+    await persist(stored);
+    return { ok: false, error };
+  }
+}
+
+async function handleDiscard(): Promise<OkResponse> {
+  const stored = await load();
+  if (stored.session.status !== 'save_failed') return { ok: false };
+  await sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_DISCARD' }).catch(() => {});
+  await chrome.offscreen.closeDocument().catch(() => {});
+  stored.session = IDLE_SESSION;
+  stored.downloadId = undefined;
+  await persist(stored);
+  return { ok: true };
+}
+
+async function handleRequest(req: BackgroundRequest): Promise<unknown> {
+  switch (req.type) {
+    case 'GET_STATE': {
+      const stored = await load();
+      return { state: stored.session } satisfies GetStateResponse;
+    }
+    case 'START':
+      return handleStart(req);
+    case 'STOP':
+      return handleStop();
+    case 'RETRY_SAVE':
+      return handleRetrySave();
+    case 'DISCARD':
+      return handleDiscard();
+    default:
+      return undefined;
+  }
+}
+
+async function handleTrackEnded(sessionId: string): Promise<void> {
+  const stored = await load();
+  if (stored.session.sessionId !== sessionId) return;
+  const prevStatus = stored.session.status;
+  apply(stored, { type: 'TRACK_ENDED' });
+  await persist(stored);
+  if (prevStatus === 'recording') sendChatStop(stored.session.tabId);
+}
+
+async function handleSaveReady(
+  msg: Extract<OffscreenNotification, { type: 'REC_SAVE_READY' }>,
+): Promise<void> {
+  const stored = await load();
+  if (stored.session.sessionId !== msg.sessionId) return;
+  const next = apply(stored, {
+    type: 'SAVE_READY',
+    blobUrl: msg.blobUrl,
+    filename: msg.filename,
+  });
+  if (next.status !== 'saving') return;
+  try {
+    const downloadId = await chrome.downloads.download({
+      url: msg.blobUrl,
+      filename: msg.filename,
+      conflictAction: 'uniquify',
+      saveAs: false,
+    });
+    stored.downloadId = downloadId;
+    await persist(stored);
+  } catch (err) {
+    const error = errorText(err);
+    stored.downloadId = undefined;
+    apply(stored, { type: 'SAVE_FAILED', error });
+    await persist(stored);
+    await sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_SAVE_FAILED' }).catch(() => {});
+  }
+}
+
+async function handleRecError(sessionId: string, message: string): Promise<void> {
+  const stored = await load();
+  if (stored.session.sessionId !== sessionId) return;
+  switch (stored.session.status) {
+    case 'starting':
+      apply(stored, { type: 'START_FAILED', error: message });
+      break;
+    case 'recording':
+      apply(stored, { type: 'TRACK_ENDED' });
+      sendChatStop(stored.session.tabId);
+      break;
+    case 'stopping':
+    case 'saving':
+      apply(stored, { type: 'SAVE_FAILED', error: message });
+      break;
+    default:
+      return;
+  }
+  await persist(stored);
+}
+
+async function handleNotification(msg: OffscreenNotification): Promise<void> {
+  switch (msg.type) {
+    case 'REC_TRACK_ENDED':
+      await handleTrackEnded(msg.sessionId);
+      break;
+    case 'REC_SAVE_READY':
+      await handleSaveReady(msg);
+      break;
+    case 'REC_ERROR':
+      await handleRecError(msg.sessionId, msg.message);
+      break;
+    default:
+      break;
+  }
+}
+
+async function handleDownloadChanged(
+  delta: chrome.downloads.DownloadDelta,
+): Promise<void> {
+  const state = delta.state?.current;
+  if (!state) return;
+  const stored = await load();
+  if (
+    stored.session.status !== 'saving' ||
+    stored.downloadId === undefined ||
+    delta.id !== stored.downloadId
+  ) {
+    return;
+  }
+  if (state === 'complete') {
+    await sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_SAVE_DONE' }).catch(() => {});
+    apply(stored, { type: 'SAVE_DONE' });
+    stored.downloadId = undefined;
+    await persist(stored);
+    await chrome.offscreen.closeDocument().catch(() => {});
+  } else if (state === 'interrupted') {
+    const error = delta.error?.current ?? 'Загрузка прервана';
+    apply(stored, { type: 'SAVE_FAILED', error });
+    stored.downloadId = undefined;
+    await persist(stored);
+    await sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_SAVE_FAILED' }).catch(() => {});
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
+  if (!msg || typeof msg !== 'object') return;
+  const candidate = msg as { target?: string; type?: string };
+  if (candidate.target !== 'background') return;
+
+  if (
+    candidate.type === 'GET_STATE' ||
+    candidate.type === 'START' ||
+    candidate.type === 'STOP' ||
+    candidate.type === 'RETRY_SAVE' ||
+    candidate.type === 'DISCARD'
+  ) {
+    void enqueue(() => handleRequest(candidate as BackgroundRequest)).then(
+      (result) => sendResponse(result),
+      (err) => sendResponse({ ok: false, error: errorText(err) }),
+    );
+    return true;
+  }
+
+  if (
+    candidate.type === 'REC_TRACK_ENDED' ||
+    candidate.type === 'REC_SAVE_READY' ||
+    candidate.type === 'REC_ERROR'
+  ) {
+    void enqueue(() => handleNotification(candidate as OffscreenNotification));
+  }
+  return undefined;
+});
+
+chrome.downloads.onChanged.addListener((delta) => {
+  void enqueue(() => handleDownloadChanged(delta));
+});

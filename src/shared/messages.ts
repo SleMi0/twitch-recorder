@@ -1,0 +1,118 @@
+import type { ChatMessage } from './types';
+import type { SessionState } from './session';
+
+// Popup -> background
+export interface GetStateRequest {
+  target: 'background';
+  type: 'GET_STATE';
+}
+export interface StartRequest {
+  target: 'background';
+  type: 'START';
+  streamId: string;
+  tabId: number;
+  channel: string;
+}
+export interface StopRequest {
+  target: 'background';
+  type: 'STOP';
+}
+export interface RetrySaveRequest {
+  target: 'background';
+  type: 'RETRY_SAVE';
+}
+export interface DiscardRequest {
+  target: 'background';
+  type: 'DISCARD';
+}
+export type BackgroundRequest =
+  | GetStateRequest
+  | StartRequest
+  | StopRequest
+  | RetrySaveRequest
+  | DiscardRequest;
+
+export interface GetStateResponse {
+  state: SessionState;
+}
+export interface OkResponse {
+  ok: boolean;
+  error?: string;
+}
+
+// Background -> offscreen
+export interface OffscreenStartMessage {
+  target: 'offscreen';
+  type: 'OFFSCREEN_START';
+  sessionId: string;
+  streamId: string;
+  tabId: number;
+  channel: string;
+  startedAt: number;
+}
+export interface OffscreenStopMessage {
+  target: 'offscreen';
+  type: 'OFFSCREEN_STOP';
+}
+export interface OffscreenRetrySaveMessage {
+  target: 'offscreen';
+  type: 'OFFSCREEN_RETRY_SAVE';
+}
+export interface OffscreenSaveDoneMessage {
+  target: 'offscreen';
+  type: 'OFFSCREEN_SAVE_DONE';
+}
+export interface OffscreenSaveFailedMessage {
+  target: 'offscreen';
+  type: 'OFFSCREEN_SAVE_FAILED';
+}
+export interface OffscreenDiscardMessage {
+  target: 'offscreen';
+  type: 'OFFSCREEN_DISCARD';
+}
+// Content -> offscreen
+export interface ChatMessageToOffscreen {
+  target: 'offscreen';
+  type: 'CHAT_MESSAGE';
+  sessionId: string;
+  message: ChatMessage;
+}
+export type OffscreenIncoming =
+  | OffscreenStartMessage
+  | OffscreenStopMessage
+  | OffscreenRetrySaveMessage
+  | OffscreenSaveDoneMessage
+  | OffscreenSaveFailedMessage
+  | OffscreenDiscardMessage
+  | ChatMessageToOffscreen;
+
+// Offscreen -> background
+export interface RecTrackEndedMessage {
+  target: 'background';
+  type: 'REC_TRACK_ENDED';
+  sessionId: string;
+}
+export interface RecSaveReadyMessage {
+  target: 'background';
+  type: 'REC_SAVE_READY';
+  sessionId: string;
+  blobUrl: string;
+  filename: string;
+  size: number;
+}
+export interface RecErrorMessage {
+  target: 'background';
+  type: 'REC_ERROR';
+  sessionId: string;
+  message: string;
+}
+export type OffscreenNotification = RecTrackEndedMessage | RecSaveReadyMessage | RecErrorMessage;
+
+// Background -> content (chrome.tabs.sendMessage)
+export interface ChatStartMessage {
+  type: 'CHAT_START';
+  sessionId: string;
+}
+export interface ChatStopMessage {
+  type: 'CHAT_STOP';
+}
