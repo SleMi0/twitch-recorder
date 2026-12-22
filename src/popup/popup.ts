@@ -62,6 +62,7 @@ function render(): void {
     state = { ...state, error: notice };
   }
   const view: PopupView = popupView(state, channel);
+  document.body.dataset.state = state.status;
   statusNode.textContent = view.message;
 
   if (view.timer && state.startedAt !== undefined) {

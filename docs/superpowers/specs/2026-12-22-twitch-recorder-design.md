@@ -213,6 +213,12 @@ interface ChatMessage {
 `activeTab` нужен для вызова `tabCapture.getMediaStreamId` из popup: Chrome
 требует, чтобы расширение было вызвано пользователем (клик по иконке).
 
+Иконки: PNG 16/32/48/128 (`icons/icon*.png`), исходник `src/icons/icon.svg`;
+объявлены в manifest `icons` и `action.default_icon` (SVG в manifest не
+поддерживается). Popup использует локальный шрифт Manrope Variable
+(`src/fonts`, OFL) и тёмную «Ethereal Glass» тему с Double-Bezel карточками,
+pill-кнопками и вложенными иконками; без внешних запросов и remote-кода.
+
 Host permissions: `https://www.twitch.tv/*`,
 `https://static-cdn.jtvnw.net/*`, `https://cdn.7tv.app/*`,
 `https://cdn.betterttv.net/*`, `https://cdn.frankerfacez.com/*`,

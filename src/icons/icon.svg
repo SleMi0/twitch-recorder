@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="18" y1="6" x2="112" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#C08BFF"/>
+      <stop offset="0.42" stop-color="#8A45FF"/>
+      <stop offset="1" stop-color="#43168F"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(64 64) rotate(90) scale(46)">
+      <stop offset="0" stop-color="#FF8ADB" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FF8ADB" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="dot" x1="53" y1="46" x2="76" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF7A90"/>
+      <stop offset="0.55" stop-color="#FF3B5C"/>
+      <stop offset="1" stop-color="#E8153F"/>
+    </linearGradient>
+    <linearGradient id="bubble" x1="30" y1="32" x2="98" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F2ECFF"/>
+    </linearGradient>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="2.4"/>
+    </filter>
+    <filter id="inner" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#1A0838" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <!-- squircle body with transparent corners -->
+  <rect x="4" y="4" width="120" height="120" rx="32" fill="url(#bg)"/>
+
+  <!-- top glossy rim -->
+  <path d="M24 31C37 17 91 17 104 31" fill="none" stroke="#FFFFFF" stroke-opacity="0.38" stroke-width="2.2" stroke-linecap="round"/>
+  <rect x="5.25" y="5.25" width="117.5" height="117.5" rx="30.75" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.5"/>
+
+  <!-- ambient glow behind the mark -->
+  <circle cx="64" cy="64" r="46" fill="url(#glow)"/>
+
+  <!-- chat bubble -->
+  <g filter="url(#inner)">
+    <path d="M42 34H86C94.284 34 101 40.716 101 49V65C101 73.284 94.284 80 86 80H60L42 94V80C33.716 80 27 73.284 27 65V49C27 40.716 33.716 34 42 34Z" fill="url(#bubble)"/>
+  </g>
+
+  <!-- soft red halo and record dot -->
+  <circle cx="64" cy="57" r="14" fill="#FF3B5C" opacity="0.55" filter="url(#soft)"/>
+  <circle cx="64" cy="57" r="11" fill="url(#dot)"/>
+  <circle cx="60.5" cy="53.5" r="3.2" fill="#FFFFFF" opacity="0.45"/>
+
+  <!-- three subtle chat ticks -->
+  <circle cx="39" cy="57" r="2.2" fill="#8A45FF" opacity="0.45"/>
+  <circle cx="89" cy="57" r="2.2" fill="#8A45FF" opacity="0.45"/>
+</svg>

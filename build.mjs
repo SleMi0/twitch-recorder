@@ -49,5 +49,10 @@ for (const [from, to] of [
 ]) {
   await cp(from, `${DIST}/${to}`);
 }
+await mkdir(`${DIST}/icons`, { recursive: true });
+for (const size of [16, 32, 48, 128]) {
+  await cp(`src/icons/icon${size}.png`, `${DIST}/icons/icon${size}.png`);
+}
+await cp('src/fonts', `${DIST}/fonts`, { recursive: true });
 
-console.log('Build OK: manifest.json, background.js, content.js, popup.js, popup.html, popup.css, offscreen.js, offscreen.html');
+console.log('Build OK: manifest.json, background.js, content.js, popup.js, popup.html, popup.css, offscreen.js, offscreen.html, icons/, fonts/');
