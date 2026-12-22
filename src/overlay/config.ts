@@ -22,6 +22,7 @@ export function overlayConfigFor(width: number, height: number): OverlayConfig {
     padding: Math.round(fontSize * 0.4),
     ttlMs: 20000,
     fadeMs: 1500,
-    maxLines: Math.min(16, Math.max(1, Math.floor((height * 0.6) / lineHeight))),
+    // Fixed chat panel height: 10 lines keeps the overlay the same size on every frame.
+    maxLines: Math.min(10, Math.max(1, Math.floor((height * 0.6) / lineHeight))),
   };
 }

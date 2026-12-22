@@ -15,7 +15,7 @@ describe('overlayConfigFor', () => {
   it('scales with 1920x1080', () => {
     expect(overlayConfigFor(1920, 1080)).toEqual({
       fontSize: 26, lineHeight: 35, maxWidth: 653, marginRight: 19, marginBottom: 22,
-      padding: 10, ttlMs: 20000, fadeMs: 1500, maxLines: 16,
+      padding: 10, ttlMs: 20000, fadeMs: 1500, maxLines: 10,
     });
   });
 });
@@ -54,7 +54,7 @@ describe('layoutOverlay', () => {
     const [block] = layoutOverlay([m], 1, cfg, measure, () => false);
     expect(block.lines[0].width).toBe(measure('a: ', 10) + measure('Kappa', 10));
     expect(block.lines[0].tokens[1]).toEqual({ type: 'text', text: 'Kappa', color: '#ffffff' });
-    expect(block.width).toBe(block.lines[0].width + 2 * cfg.padding);
+    expect(block.width).toBe(cfg.maxWidth + 2 * cfg.padding);
   });
 
   it('prefixes badges and applies nick paint to the author token only', () => {
@@ -71,12 +71,14 @@ describe('layoutOverlay', () => {
     expect(block.lines[0].tokens[2]).toEqual({ type: 'text', text: 'hi', color: '#ffffff' });
   });
 
-  it('aligns all visible blocks to the same column width', () => {
+  it('gives all visible blocks the same fixed column width regardless of content', () => {
+    const shortOnly = layoutOverlay([msg('short', 1000, 'x')], 1000, cfg, measure);
     const msgs = [msg('short', 1000, 'x'), msg('long', 1000, 'a much longer message')];
     const blocks = layoutOverlay(msgs, 1000, cfg, measure);
-    expect(blocks).toHaveLength(2);
-    expect(blocks[0].width).toBe(blocks[1].width);
-    expect(blocks[0].width).toBe(Math.max(...blocks.map((b) => b.width)));
+    const fixedWidth = cfg.maxWidth + 2 * cfg.padding;
+    expect(shortOnly[0].width).toBe(fixedWidth);
+    expect(blocks[0].width).toBe(fixedWidth);
+    expect(blocks[1].width).toBe(fixedWidth);
   });
 
   it('wraps a long unavailable emote alt within maxWidth', () => {

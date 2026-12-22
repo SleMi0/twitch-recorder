@@ -119,40 +119,48 @@ export function drawOverlay(
   getEmote: EmoteLookup,
   canvasWidth: number,
   canvasHeight: number,
+  forcePanel = false,
 ): void {
-  if (blocks.length === 0) return;
+  if (blocks.length === 0 && !forcePanel) return;
 
   const gap = Math.max(2, Math.round(cfg.fontSize * 0.2));
-  const totalHeight =
-    blocks.reduce((n, b) => n + b.lines.length * cfg.lineHeight, 0) + gap * (blocks.length - 1);
-  let y = canvasHeight - cfg.marginBottom - totalHeight;
-  const font = `${cfg.fontSize}px "Segoe UI", sans-serif`;
-  const strokeWidth = Math.max(2, Math.round(cfg.fontSize / 9));
-  const radius = Math.min(6, Math.max(0, cfg.padding));
+  const innerPad = Math.max(2, Math.round(cfg.padding * 0.5));
+  const panelWidth = cfg.maxWidth + 2 * cfg.padding;
+  const panelHeight =
+    cfg.maxLines * cfg.lineHeight + (cfg.maxLines - 1) * gap + innerPad * 2;
+  const panelX = canvasWidth - cfg.marginRight - panelWidth;
+  const panelY = canvasHeight - cfg.marginBottom - panelHeight;
+  const radius = Math.min(8, Math.max(0, cfg.padding));
 
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
-  ctx.font = font;
+  ctx.font = `${cfg.fontSize}px "Segoe UI", sans-serif`;
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+  if (typeof (ctx as unknown as { roundRect?: unknown }).roundRect === 'function') {
+    ctx.beginPath();
+    ctx.roundRect(panelX, panelY, panelWidth, panelHeight, radius);
+    ctx.fill();
+  } else {
+    ctx.fillRect(panelX, panelY, panelWidth, panelHeight);
+  }
+
+  if (blocks.length === 0) return;
+
+  const totalHeight =
+    blocks.reduce((n, b) => n + b.lines.length * cfg.lineHeight, 0) + gap * (blocks.length - 1);
+  let y = panelY + panelHeight - innerPad - totalHeight;
+  const font = `${cfg.fontSize}px "Segoe UI", sans-serif`;
+  const strokeWidth = Math.max(2, Math.round(cfg.fontSize / 9));
 
   for (const block of blocks) {
     const blockHeight = block.lines.length * cfg.lineHeight;
-    const x = canvasWidth - cfg.marginRight - block.width;
     const stroke = Math.max(0, Math.round((cfg.lineHeight - cfg.fontSize) / 2));
 
-    ctx.font = font;
     ctx.globalAlpha = block.opacity;
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-    if (typeof (ctx as unknown as { roundRect?: unknown }).roundRect === 'function') {
-      ctx.beginPath();
-      ctx.roundRect(x, y, block.width, blockHeight, radius);
-      ctx.fill();
-    } else {
-      ctx.fillRect(x, y, block.width, blockHeight);
-    }
-
     let lineY = y;
     for (const line of block.lines) {
-      let tx = x + cfg.padding;
+      let tx = panelX + cfg.padding;
       const ty = lineY + stroke;
       ctx.font = font;
       for (const token of line.tokens) {

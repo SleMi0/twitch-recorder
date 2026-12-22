@@ -81,6 +81,7 @@ interface Session {
   drawTimer: ReturnType<typeof setInterval> | null;
   cfg: OverlayConfig | null;
   layoutCache: OverlayLayoutCache;
+  chatActive: boolean;
   hls: HlsInstance | null;
   irc: IrcChatClient | null;
   pendingChat: ChatSyncQueue | null;
@@ -135,18 +136,13 @@ function waitForVideoDimensions(
 function drawTick(session: Session): void {
   try {
     if (!session.cfg) return;
-    if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
-      const target = targetCanvasSize(videoEl.videoWidth, videoEl.videoHeight, session.maxHeight);
-      if (canvasEl.width !== target.width || canvasEl.height !== target.height) {
-        canvasEl.width = target.width;
-        canvasEl.height = target.height;
-        session.cfg = overlayConfigFor(canvasEl.width, canvasEl.height);
-      }
-    }
+    // Canvas resolution is fixed for the whole recording so the chat overlay
+    // keeps exactly the same size even if the source video changes size.
     if (session.pendingChat) {
       const released = session.pendingChat.release(videoEl.currentTime, Date.now());
       if (released.length > 0) {
         for (const message of released) buffer.push(message);
+        session.chatActive = true;
         session.layoutCache.invalidate();
       }
     }
@@ -162,7 +158,7 @@ function drawTick(session: Session): void {
       measure,
       (src) => emoteCache.get(src) !== null,
     );
-    drawFrame(context, videoEl, cfg, blocks, (src) => emoteCache.get(src));
+    drawFrame(context, videoEl, cfg, blocks, (src) => emoteCache.get(src), session.chatActive);
   } catch (err) {
     console.error('drawTick failed', err);
   }
@@ -243,6 +239,7 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     drawTimer: null,
     cfg: null,
     layoutCache: new OverlayLayoutCache(),
+    chatActive: false,
     hls: null,
     irc: null,
     pendingChat: null,
@@ -362,6 +359,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     drawTimer: null,
     cfg: null,
     layoutCache: new OverlayLayoutCache(),
+    chatActive: false,
     hls: null,
     irc: null,
     pendingChat: new ChatSyncQueue(CHAT_BUFFER_LIMIT),
@@ -710,6 +708,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
         incoming.message
       ) {
         buffer.push(incoming.message);
+        session.chatActive = true;
         session.layoutCache.invalidate();
       }
       return;

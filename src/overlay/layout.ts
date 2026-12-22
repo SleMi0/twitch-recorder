@@ -120,8 +120,8 @@ export function layoutOverlay(
     visible.push({ id: msg.id, lines, width, opacity });
   }
 
-  // All visible blocks share one column width so their left/right edges line up.
-  const columnWidth = Math.max(...visible.map((block) => block.width));
+  // Every block occupies the full fixed chat column so its edges never move.
+  const columnWidth = cfg.maxWidth + 2 * cfg.padding;
   for (const block of visible) block.width = columnWidth;
 
   // Keep whole messages from newest to oldest while the line budget allows.

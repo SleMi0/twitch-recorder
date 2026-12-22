@@ -27,6 +27,29 @@ function fakeCtx() {
 }
 
 describe('drawOverlay', () => {
+  it('draws one fixed-size panel whose geometry does not depend on messages', () => {
+    const expectedWidth = cfg.maxWidth + 2 * cfg.padding;
+    const gap = Math.max(2, Math.round(cfg.fontSize * 0.2));
+    const innerPad = Math.max(2, Math.round(cfg.padding * 0.5));
+    const expectedHeight = cfg.maxLines * cfg.lineHeight + (cfg.maxLines - 1) * gap + innerPad * 2;
+    const expectedX = 400 - cfg.marginRight - expectedWidth;
+    const expectedY = 300 - cfg.marginBottom - expectedHeight;
+
+    const emptyCtx = fakeCtx();
+    drawOverlay(emptyCtx as any, cfg, [], () => null, 400, 300, true);
+    expect(emptyCtx.fillRect).toHaveBeenCalledTimes(1);
+    expect(emptyCtx.fillRect).toHaveBeenCalledWith(expectedX, expectedY, expectedWidth, expectedHeight);
+
+    const blocks: OverlayBlock[] = [{
+      id: 'b', width: 20, opacity: 1,
+      lines: [{ width: 10, height: 14, tokens: [{ type: 'text', text: 'hi', color: '#fff' }] }],
+    }];
+    const oneMsgCtx = fakeCtx();
+    drawOverlay(oneMsgCtx as any, cfg, blocks, () => null, 400, 300);
+    expect(oneMsgCtx.fillRect).toHaveBeenCalledTimes(1);
+    expect(oneMsgCtx.fillRect).toHaveBeenCalledWith(expectedX, expectedY, expectedWidth, expectedHeight);
+  });
+
   it('paints nick gradients with shadows and draws badge images smaller than emote squares', () => {
     const ctx: any = {
       ...fakeCtx(),

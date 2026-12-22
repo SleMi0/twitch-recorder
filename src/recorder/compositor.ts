@@ -8,6 +8,7 @@ export function drawFrame(
   cfg: OverlayConfig,
   blocks: OverlayBlock[],
   getEmote: EmoteLookup,
+  showEmptyPanel = false,
 ): void {
   const { width, height } = ctx.canvas;
   ctx.fillStyle = '#000000';
@@ -19,5 +20,5 @@ export function drawFrame(
       // A frame may be unavailable while the player switches quality; keep the black frame.
     }
   }
-  drawOverlay(ctx, cfg, blocks, getEmote, width, height);
+  drawOverlay(ctx, cfg, blocks, getEmote, width, height, showEmptyPanel);
 }
