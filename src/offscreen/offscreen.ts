@@ -1,5 +1,6 @@
 import { IrcChatClient } from '../chat/irc';
 import { fetch7tvEmotes } from '../chat/sevenTv';
+import { ChatSyncQueue, estimateChatDelaySeconds } from '../chat/syncQueue';
 import { drawFrame } from '../recorder/compositor';
 import { overlayConfigFor, type OverlayConfig } from '../overlay/config';
 import { EmoteCache } from '../overlay/emoteCache';
@@ -79,6 +80,7 @@ interface Session {
   layoutCache: OverlayLayoutCache;
   hls: HlsInstance | null;
   irc: IrcChatClient | null;
+  pendingChat: ChatSyncQueue | null;
   audioDest: MediaStreamAudioDestinationNode | null;
   writeChain: Promise<void>;
   writeError: unknown;
@@ -136,6 +138,13 @@ function drawTick(session: Session): void {
         canvasEl.width = target.width;
         canvasEl.height = target.height;
         session.cfg = overlayConfigFor(canvasEl.width, canvasEl.height);
+      }
+    }
+    if (session.pendingChat) {
+      const released = session.pendingChat.release(videoEl.currentTime, Date.now());
+      if (released.length > 0) {
+        for (const message of released) buffer.push(message);
+        session.layoutCache.invalidate();
       }
     }
     const cfg = session.cfg;
@@ -233,6 +242,7 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     layoutCache: new OverlayLayoutCache(),
     hls: null,
     irc: null,
+    pendingChat: null,
     audioDest: null,
     writeChain: Promise.resolve(),
     writeError: null,
@@ -351,6 +361,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     layoutCache: new OverlayLayoutCache(),
     hls: null,
     irc: null,
+    pendingChat: new ChatSyncQueue(CHAT_BUFFER_LIMIT),
     audioDest: null,
     writeChain: Promise.resolve(),
     writeError: null,
@@ -459,8 +470,10 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
       source.login,
       (message) => {
         if (current === session && session.phase === 'recording') {
-          buffer.push(message);
-          session.layoutCache.invalidate();
+          // IRC is near real-time while HLS playback is delayed: hold the
+          // message until the recorded video timeline reaches its live moment.
+          const delay = estimateChatDelaySeconds(session.hls ?? {}, Date.now());
+          session.pendingChat?.enqueue(message, videoEl.currentTime, delay);
         }
       },
       undefined,
