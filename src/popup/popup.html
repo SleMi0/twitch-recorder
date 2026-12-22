@@ -6,7 +6,17 @@
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
-    <main id="app"></main>
+    <main id="app">
+      <h1>Twitch Recorder</h1>
+      <p id="status" role="status">Загрузка…</p>
+      <p id="timer" hidden></p>
+      <div id="actions">
+        <button type="button" data-action="start">Начать запись</button>
+        <button type="button" data-action="stop">Остановить</button>
+        <button type="button" data-action="retry">Повторить сохранение</button>
+        <button type="button" data-action="discard">Удалить</button>
+      </div>
+    </main>
     <script type="module" src="popup.js"></script>
   </body>
 </html>

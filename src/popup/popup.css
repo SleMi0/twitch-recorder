@@ -1,10 +1,68 @@
+* {
+  box-sizing: border-box;
+}
+
 body {
   margin: 0;
   font: 14px/1.4 "Segoe UI", sans-serif;
+  color: #f0f0f0;
+  background: #18181b;
 }
 
 #app {
   width: 320px;
   padding: 12px;
-  box-sizing: border-box;
+}
+
+h1 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+#status {
+  margin: 0 0 6px;
+  min-height: 20px;
+  word-break: break-word;
+}
+
+#timer {
+  margin: 0 0 8px;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+#actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+button {
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  font-weight: 600;
+  color: #fff;
+  background: #9147ff;
+  cursor: pointer;
+}
+
+button[data-action="stop"],
+button[data-action="discard"] {
+  background: #b3261e;
+}
+
+button[data-action="retry"] {
+  background: #2f6f4f;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+[hidden] {
+  display: none !important;
 }
