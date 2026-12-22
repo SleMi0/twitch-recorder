@@ -1,0 +1,111 @@
+import type { ChatMessage } from '../shared/types';
+import type { OverlayConfig } from './config';
+
+export type OverlayToken =
+  | { type: 'text'; text: string; color: string }
+  | { type: 'emote'; alt: string; src: string };
+
+export interface OverlayLine {
+  tokens: OverlayToken[];
+  width: number;
+  height: number;
+}
+
+export interface OverlayBlock {
+  id: string;
+  lines: OverlayLine[];
+  width: number;
+  opacity: number;
+}
+
+export type MeasureText = (text: string, fontSize: number) => number;
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+function wrapMessage(
+  msg: ChatMessage,
+  cfg: OverlayConfig,
+  measure: MeasureText,
+): OverlayLine[] {
+  const lines: OverlayLine[] = [];
+  let current: OverlayToken[] = [];
+  let currentWidth = 0;
+
+  const flush = () => {
+    if (current.length === 0) return;
+    lines.push({ tokens: current, width: currentWidth, height: cfg.lineHeight });
+    current = [];
+    currentWidth = 0;
+  };
+
+  const pushAtom = (token: OverlayToken, width: number) => {
+    if (currentWidth + width > cfg.maxWidth && current.length > 0) flush();
+    current.push(token);
+    currentWidth += width;
+  };
+
+  pushAtom({ type: 'text', text: `${msg.author}: `, color: msg.color }, measure(`${msg.author}: `, cfg.fontSize));
+
+  for (const part of msg.parts) {
+    if (part.type === 'emote') {
+      pushAtom({ type: 'emote', alt: part.alt, src: part.src }, cfg.fontSize);
+      continue;
+    }
+    for (const word of part.text.match(/\S+\s*/g) ?? []) {
+      const wordWidth = measure(word, cfg.fontSize);
+      if (wordWidth <= cfg.maxWidth) {
+        pushAtom({ type: 'text', text: word, color: '#ffffff' }, wordWidth);
+        continue;
+      }
+      let chunk = '';
+      for (const ch of word) {
+        const candidate = chunk + ch;
+        if (chunk !== '' && measure(candidate, cfg.fontSize) > cfg.maxWidth) {
+          pushAtom({ type: 'text', text: chunk, color: '#ffffff' }, measure(chunk, cfg.fontSize));
+          chunk = ch;
+        } else {
+          chunk = candidate;
+        }
+      }
+      if (chunk !== '') {
+        pushAtom({ type: 'text', text: chunk, color: '#ffffff' }, measure(chunk, cfg.fontSize));
+      }
+    }
+  }
+
+  flush();
+  return lines;
+}
+
+export function layoutOverlay(
+  messages: ChatMessage[],
+  now: number,
+  cfg: OverlayConfig,
+  measureText: MeasureText,
+): OverlayBlock[] {
+  const visible: OverlayBlock[] = [];
+
+  for (const msg of messages) {
+    const age = Math.max(0, now - msg.ts);
+    if (age > cfg.ttlMs) continue;
+    const opacity = clamp((cfg.ttlMs - age) / cfg.fadeMs, 0, 1);
+    const lines = wrapMessage(msg, cfg, measureText);
+    if (lines.length === 0) continue;
+    const width = Math.max(...lines.map((l) => l.width)) + 2 * cfg.padding;
+    visible.push({ id: msg.id, lines, width, opacity });
+  }
+
+  // Keep whole messages from newest to oldest while the line budget allows.
+  const kept: OverlayBlock[] = [];
+  let remaining = cfg.maxLines;
+  for (let i = visible.length - 1; i >= 0; i--) {
+    const block = visible[i];
+    if (block.lines.length > remaining) continue;
+    kept.push(block);
+    remaining -= block.lines.length;
+  }
+  kept.reverse();
+  return kept;
+}

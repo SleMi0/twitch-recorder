@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest';
+import type { ChatMessage } from '../src/shared/types';
+import { overlayConfigFor, type OverlayConfig } from '../src/overlay/config';
+import { layoutOverlay } from '../src/overlay/layout';
+
+const cfg: OverlayConfig = {
+  fontSize: 10, lineHeight: 14, maxWidth: 100, marginRight: 10, marginBottom: 10,
+  padding: 4, ttlMs: 20000, fadeMs: 1500, maxLines: 4,
+};
+const measure = (t: string, fs: number) => t.length * fs * 0.6;
+const msg = (id: string, ts: number, text: string, author = 'a', color = '#ff0000'): ChatMessage =>
+  ({ id, ts, author, color, parts: [{ type: 'text', text }] });
+
+describe('overlayConfigFor', () => {
+  it('scales with 1920x1080', () => {
+    expect(overlayConfigFor(1920, 1080)).toEqual({
+      fontSize: 26, lineHeight: 35, maxWidth: 653, marginRight: 19, marginBottom: 22,
+      padding: 10, ttlMs: 20000, fadeMs: 1500, maxLines: 16,
+    });
+  });
+});
+
+describe('layoutOverlay', () => {
+  it('drops expired messages and fades the last fadeMs', () => {
+    const now = 100000;
+    expect(layoutOverlay([msg('a', now - 20001, 'x')], now, cfg, measure)).toEqual([]);
+    expect(layoutOverlay([msg('a', now - 10000, 'x')], now, cfg, measure)[0].opacity).toBe(1);
+    expect(layoutOverlay([msg('a', now - 19500, 'x')], now, cfg, measure)[0].opacity).toBeCloseTo(1 / 3);
+    expect(layoutOverlay([msg('a', now + 50, 'x')], now, cfg, measure)[0].opacity).toBe(1);
+  });
+
+  it('wraps long text and keeps author token with message color', () => {
+    const blocks = layoutOverlay([msg('a', 1000, 'abcdefghijklmnopqrst', 'bob')], 1000, cfg, measure);
+    expect(blocks[0].lines.length).toBeGreaterThan(1);
+    for (const l of blocks[0].lines) expect(l.width).toBeLessThanOrEqual(100);
+    expect(blocks[0].lines[0].tokens[0]).toEqual({ type: 'text', text: 'bob: ', color: '#ff0000' });
+  });
+
+  it('keeps only the newest messages within maxLines', () => {
+    const msgs = ['m0', 'm1', 'm2', 'm3', 'm4', 'm5'].map((id) => msg(id, 1000, id));
+    const blocks = layoutOverlay(msgs, 1000, { ...cfg, maxLines: 3 }, measure);
+    expect(blocks.map((b) => b.id)).toEqual(['m3', 'm4', 'm5']);
+    expect(blocks.reduce((n, b) => n + b.lines.length, 0)).toBe(3);
+  });
+
+  it('measures emotes as fontSize squares', () => {
+    const m: ChatMessage = { id: 'e', ts: 1, author: 'a', color: '#fff', parts: [{ type: 'emote', alt: 'Kappa', src: 'https://x/k' }] };
+    const [block] = layoutOverlay([m], 1, cfg, measure);
+    expect(block.lines[0].width).toBe(measure('a: ', 10) + 10);
+  });
+});
