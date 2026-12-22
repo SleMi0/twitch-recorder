@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest';
+import { buildPartsFromEmotes, IrcChatClient, parseIrcLine, unescapeIrcTag } from '../src/chat/irc';
+
+describe('IRC chat parser', () => {
+  it('unescapes IRC tag values', () => {
+    expect(unescapeIrcTag('a\\sb\\:c\\\\d')).toBe('a b;c\\d');
+  });
+
+  it('parses PRIVMSG with tags, colour and native Twitch emotes', () => {
+    const line =
+      '@badge-info=;color=#FF0000;display-name=Alice\\sA;emotes=25:6-10,12-16/1902:18-20;room-id=1 ' +
+      ':alice!alice@alice.tmi.twitch.tv PRIVMSG #shroud :hello Kappa Keepo LUL ok';
+    let n = 0;
+    const ev = parseIrcLine(line, 1234, () => `id${++n}`);
+    expect(ev).toEqual({
+      type: 'message',
+      message: {
+        id: 'id1',
+        ts: 1234,
+        author: 'Alice A',
+        color: '#FF0000',
+        parts: [
+          { type: 'text', text: 'hello ' },
+          { type: 'emote', alt: 'Kappa', src: 'https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/1.0' },
+          { type: 'text', text: ' ' },
+          { type: 'emote', alt: 'Keepo', src: 'https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/1.0' },
+          { type: 'text', text: ' ' },
+          { type: 'emote', alt: 'LUL', src: 'https://static-cdn.jtvnw.net/emoticons/v2/1902/default/dark/1.0' },
+          { type: 'text', text: ' ok' },
+        ],
+      },
+    });
+  });
+
+  it('handles missing tags, PING and non-chat lines', () => {
+    expect(parseIrcLine('PING :tmi.twitch.tv', 1, () => 'x')).toEqual({ type: 'ping', token: 'tmi.twitch.tv' });
+    expect(parseIrcLine(':tmi.twitch.tv 001 justinfan1 :Welcome', 1, () => 'x')).toEqual({ type: 'other' });
+    const msg = parseIrcLine(':bob!bob@bob.tmi.twitch.tv PRIVMSG #shroud :hi there', 5, () => 'm1');
+    expect(msg).toMatchObject({
+      type: 'message',
+      message: { id: 'm1', ts: 5, author: 'bob', color: '#ffffff', parts: [{ type: 'text', text: 'hi there' }] },
+    });
+  });
+
+  it('keeps text intact when the emotes tag is empty or out of range', () => {
+    expect(buildPartsFromEmotes('hello :)', '')).toEqual([{ type: 'text', text: 'hello :)' }]);
+    expect(buildPartsFromEmotes('hello', '25:0-99')).toEqual([{ type: 'text', text: 'hello' }]);
+  });
+});
+
+describe('IrcChatClient', () => {
+  it('joins anonymously, answers PING and forwards PRIVMSG', () => {
+    const sent: string[] = [];
+    let socket: any;
+    const messages: any[] = [];
+    const client = new IrcChatClient('shroud', (m) => messages.push(m), () => {
+      socket = {
+        onopen: null as any,
+        onmessage: null as any,
+        onerror: null,
+        send: (d: string) => sent.push(d),
+        close: () => {},
+      };
+      return socket;
+    });
+    client.connect();
+    socket.onopen();
+    expect(sent[0]).toBe('CAP REQ :twitch.tv/tags twitch.tv/commands');
+    expect(sent[1]).toBe('PASS SCHMOOPIIE');
+    expect(sent[2]).toMatch(/^NICK justinfan\d+$/);
+    expect(sent[3]).toBe('JOIN #shroud');
+    socket.onmessage({ data: 'PING :tmi.twitch.tv\r\n' });
+    expect(sent).toContain('PONG :tmi.twitch.tv');
+    socket.onmessage({
+      data: ':bob!bob@bob.tmi.twitch.tv PRIVMSG #shroud :hello\r\n',
+    });
+    expect(messages).toHaveLength(1);
+    expect(messages[0].parts).toEqual([{ type: 'text', text: 'hello' }]);
+    client.close();
+    socket.onmessage({ data: ':bob!bob@bob.tmi.twitch.tv PRIVMSG #shroud :after close\r\n' });
+    expect(messages).toHaveLength(1);
+  });
+});

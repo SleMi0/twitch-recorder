@@ -6,17 +6,21 @@ export interface CanvasSize {
 }
 
 /**
- * Keeps the recorded frame at most 1080p tall (Twitch sources are effectively
- * 1080p), so 1440p/4K windows do not multiply encoder CPU.
+ * Keeps the recorded frame at most maxHeight tall (1080p default, 720p in
+ * economy mode), preserving aspect ratio and even dimensions for encoders.
  */
-export function targetCanvasSize(videoWidth: number, videoHeight: number): CanvasSize {
+export function targetCanvasSize(
+  videoWidth: number,
+  videoHeight: number,
+  maxHeight: number = MAX_CAPTURE_HEIGHT,
+): CanvasSize {
   if (videoWidth <= 0 || videoHeight <= 0) {
     throw new Error('Invalid video dimensions');
   }
-  if (videoHeight <= MAX_CAPTURE_HEIGHT) {
+  if (videoHeight <= maxHeight) {
     return { width: videoWidth, height: videoHeight };
   }
-  const scale = MAX_CAPTURE_HEIGHT / videoHeight;
+  const scale = maxHeight / videoHeight;
   const even = (value: number) => Math.max(2, Math.round(value / 2) * 2);
-  return { width: even(videoWidth * scale), height: MAX_CAPTURE_HEIGHT };
+  return { width: even(videoWidth * scale), height: maxHeight };
 }

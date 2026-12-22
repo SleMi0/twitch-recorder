@@ -1,24 +1,29 @@
+import { IrcChatClient } from '../chat/irc';
 import { drawFrame } from '../recorder/compositor';
 import { overlayConfigFor, type OverlayConfig } from '../overlay/config';
 import { EmoteCache } from '../overlay/emoteCache';
 import { ChatBuffer } from '../recorder/chatBuffer';
 import { targetCanvasSize } from '../recorder/captureSize';
+import { resolveHlsSource } from '../recorder/hlsSource';
 import { OverlayLayoutCache } from '../recorder/overlayCache';
 import {
   AUDIO_BPS,
   CHAT_BUFFER_LIMIT,
-  FPS,
   TIMESLICE_MS,
   VIDEO_BPS,
 } from '../recorder/constants';
 import { pickMimeType } from '../recorder/mime';
+import { qualityProfile } from '../recorder/quality';
 import { buildDownloadFilename } from '../shared/channel';
 import type {
   OffscreenIncoming,
+  OffscreenStartHlsMessage,
   OffscreenStartMessage,
   OkResponse,
 } from '../shared/messages';
 import { ChunkStore } from '../storage/chunkStore';
+
+type HlsInstance = import('hls.js').default;
 
 const canvas = document.getElementById('stage') as HTMLCanvasElement | null;
 const video = document.getElementById('capture') as HTMLVideoElement | null;
@@ -39,6 +44,20 @@ const context: CanvasRenderingContext2D = ctx;
 const emoteCache = new EmoteCache();
 const buffer = new ChatBuffer(CHAT_BUFFER_LIMIT);
 
+// Created lazily for tabless HLS mode: routes the hidden <video> audio into a
+// MediaStreamDestination only (never to ctx.destination), so it is recorded
+// without being audible. Reused because createMediaElementSource is one-shot.
+let mediaAudio: { ctx: AudioContext; source: MediaElementAudioSourceNode } | null = null;
+function getMediaAudio(): { ctx: AudioContext; source: MediaElementAudioSourceNode } {
+  if (!mediaAudio) {
+    const ctx = new AudioContext();
+    const source = ctx.createMediaElementSource(videoEl);
+    mediaAudio = { ctx, source };
+  }
+  return mediaAudio;
+}
+
+type SessionMode = 'tab' | 'hls';
 type SessionPhase = 'starting' | 'recording' | 'finalizing' | 'pending' | 'failed';
 
 interface Session {
@@ -46,7 +65,10 @@ interface Session {
   channel: string;
   startedAt: number;
   filename: string;
+  mode: SessionMode;
   phase: SessionPhase;
+  fps: number;
+  maxHeight: number;
   stream: MediaStream | null;
   outputStream: MediaStream | null;
   recorder: MediaRecorder | null;
@@ -54,6 +76,9 @@ interface Session {
   drawTimer: ReturnType<typeof setInterval> | null;
   cfg: OverlayConfig | null;
   layoutCache: OverlayLayoutCache;
+  hls: HlsInstance | null;
+  irc: IrcChatClient | null;
+  audioDest: MediaStreamAudioDestinationNode | null;
   writeChain: Promise<void>;
   writeError: unknown;
   pendingFile: File | null;
@@ -105,7 +130,7 @@ function drawTick(session: Session): void {
   try {
     if (!session.cfg) return;
     if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
-      const target = targetCanvasSize(videoEl.videoWidth, videoEl.videoHeight);
+      const target = targetCanvasSize(videoEl.videoWidth, videoEl.videoHeight, session.maxHeight);
       if (canvasEl.width !== target.width || canvasEl.height !== target.height) {
         canvasEl.width = target.width;
         canvasEl.height = target.height;
@@ -135,8 +160,20 @@ async function cleanupCapture(session: Session): Promise<void> {
     clearInterval(session.drawTimer);
     session.drawTimer = null;
   }
-  // No AudioContext routing: tabCapture keeps the tab muted to the user while
-  // the captured audio track still flows into MediaRecorder.
+  // No AudioContext routing for tab-capture mode: Chrome mutes the captured
+  // tab; in HLS mode audio goes only to audioDest, never to speakers.
+  session.hls?.destroy();
+  session.hls = null;
+  session.irc?.close();
+  session.irc = null;
+  if (session.audioDest && mediaAudio) {
+    try {
+      mediaAudio.source.disconnect(session.audioDest);
+    } catch {
+      // ignore
+    }
+  }
+  session.audioDest = null;
   if (session.stream) {
     session.stream.getTracks().forEach((t) => t.stop());
     session.stream = null;
@@ -161,18 +198,31 @@ async function cleanupCapture(session: Session): Promise<void> {
   } catch {
     // ignore
   }
+  if (session.mode === 'hls') {
+    try {
+      videoEl.removeAttribute('src');
+      videoEl.load();
+    } catch {
+      // ignore
+    }
+  }
   videoEl.srcObject = null;
+  videoEl.muted = true;
 }
 
 async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
   if (current) return { ok: false, error: 'Уже идёт запись' };
+  const profile = qualityProfile(msg.quality);
 
   const session: Session = {
     sessionId: msg.sessionId,
     channel: msg.channel,
     startedAt: msg.startedAt,
     filename: buildDownloadFilename(msg.channel, msg.startedAt),
+    mode: 'tab',
     phase: 'starting',
+    fps: profile.fps,
+    maxHeight: profile.maxHeight,
     stream: null,
     outputStream: null,
     recorder: null,
@@ -180,6 +230,9 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     drawTimer: null,
     cfg: null,
     layoutCache: new OverlayLayoutCache(),
+    hls: null,
+    irc: null,
+    audioDest: null,
     writeChain: Promise.resolve(),
     writeError: null,
     pendingFile: null,
@@ -210,17 +263,18 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
 
     // Captured tab audio stays silent for the user (Chrome mutes captured tab
     // audio); it is recorded through the stream's audio track below.
+    videoEl.muted = true;
     videoEl.srcObject = stream;
     await videoEl.play();
     await waitForVideoDimensions(videoEl, sourceVideoTrack);
     ensureLive();
 
-    const target = targetCanvasSize(videoEl.videoWidth, videoEl.videoHeight);
+    const target = targetCanvasSize(videoEl.videoWidth, videoEl.videoHeight, session.maxHeight);
     canvasEl.width = target.width;
     canvasEl.height = target.height;
     session.cfg = overlayConfigFor(canvasEl.width, canvasEl.height);
 
-    const canvasStream = canvasEl.captureStream(FPS);
+    const canvasStream = canvasEl.captureStream(session.fps);
     const tracks: MediaStreamTrack[] = [canvasStream.getVideoTracks()[0]];
     const audioTrack = stream.getAudioTracks()[0];
     if (audioTrack) tracks.push(audioTrack);
@@ -262,7 +316,152 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     session.phase = 'recording';
 
     drawTick(session);
-    session.drawTimer = setInterval(() => drawTick(session), 1000 / FPS);
+    session.drawTimer = setInterval(() => drawTick(session), 1000 / session.fps);
+    return { ok: true };
+  } catch (err) {
+    await cleanupCapture(session);
+    if (session.store) {
+      await session.store.delete().catch(() => {});
+    }
+    if (current === session) current = null;
+    return { ok: false, error: errorText(err) };
+  }
+}
+
+async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkResponse> {
+  if (current) return { ok: false, error: 'Уже идёт запись' };
+  const profile = qualityProfile(msg.quality);
+
+  const session: Session = {
+    sessionId: msg.sessionId,
+    channel: msg.channel,
+    startedAt: msg.startedAt,
+    filename: buildDownloadFilename(msg.channel, msg.startedAt),
+    mode: 'hls',
+    phase: 'starting',
+    fps: profile.fps,
+    maxHeight: profile.maxHeight,
+    stream: null,
+    outputStream: null,
+    recorder: null,
+    store: null,
+    drawTimer: null,
+    cfg: null,
+    layoutCache: new OverlayLayoutCache(),
+    hls: null,
+    irc: null,
+    audioDest: null,
+    writeChain: Promise.resolve(),
+    writeError: null,
+    pendingFile: null,
+    blobUrl: null,
+    sourceEnded: false,
+  };
+  current = session;
+
+  try {
+    const source = await resolveHlsSource(msg.channel);
+
+    const { ctx: audioCtx, source: mediaSource } = getMediaAudio();
+    await audioCtx.resume().catch(() => {});
+    const dest = audioCtx.createMediaStreamDestination();
+    session.audioDest = dest;
+    mediaSource.connect(dest);
+
+    const { default: Hls } = await import('hls.js');
+    const hls = new Hls({ enableWorker: false, lowLatencyMode: false });
+    session.hls = hls;
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      };
+      const timer = setTimeout(() => fail(new Error('Не удалось загрузить HLS-поток')), 25000);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal) return;
+        const text = `HLS: ${data.type}${data.details ? ` (${data.details})` : ''}`;
+        if (!settled) fail(new Error(text));
+        else void failSession(session, text);
+      });
+      hls.loadSource(source.playlistUrl);
+      hls.attachMedia(videoEl);
+    });
+
+    if (hls.levels.length > 0) {
+      hls.currentLevel = hls.levels.length - 1;
+    }
+
+    videoEl.muted = false; // rerouted through AudioContext below; never connected to speakers
+    await videoEl.play().catch((err: unknown) => {
+      throw new Error(`Не удалось запустить воспроизведение HLS: ${errorText(err)}`);
+    });
+    await waitForVideoDimensions(videoEl, undefined, 20000);
+
+    const target = targetCanvasSize(videoEl.videoWidth, videoEl.videoHeight, session.maxHeight);
+    canvasEl.width = target.width;
+    canvasEl.height = target.height;
+    session.cfg = overlayConfigFor(canvasEl.width, canvasEl.height);
+
+    const canvasStream = canvasEl.captureStream(session.fps);
+    const tracks: MediaStreamTrack[] = [canvasStream.getVideoTracks()[0]];
+    const audioTrack = dest.stream.getAudioTracks()[0];
+    if (audioTrack) tracks.push(audioTrack);
+    const outputStream = new MediaStream(tracks);
+    session.outputStream = outputStream;
+
+    const mimeType = pickMimeType((mime) => MediaRecorder.isTypeSupported(mime));
+    if (!mimeType) throw new Error('MediaRecorder не поддерживает WebM');
+
+    const recorder = new MediaRecorder(outputStream, {
+      mimeType,
+      videoBitsPerSecond: VIDEO_BPS,
+      audioBitsPerSecond: AUDIO_BPS,
+    });
+    session.recorder = recorder;
+    recorder.onerror = (event: Event) => {
+      const err = (event as unknown as { error?: { message?: string } }).error;
+      void failSession(session, `Ошибка записи: ${err?.message ?? 'MediaRecorder'}`);
+    };
+
+    const store = new ChunkStore();
+    await store.open(msg.sessionId);
+    session.store = store;
+
+    buffer.clear();
+    recorder.ondataavailable = (event: BlobEvent) => {
+      if (!event.data || event.data.size === 0) return;
+      const chunk = event.data;
+      session.writeChain = session.writeChain
+        .then(() => store.append(chunk))
+        .catch((err: unknown) => {
+          if (session.writeError === null) session.writeError = err;
+        });
+    };
+
+    recorder.start(TIMESLICE_MS);
+    session.phase = 'recording';
+
+    const irc = new IrcChatClient(source.login, (message) => {
+      if (current === session && session.phase === 'recording') {
+        buffer.push(message);
+        session.layoutCache.invalidate();
+      }
+    });
+    session.irc = irc;
+    irc.connect();
+
+    drawTick(session);
+    session.drawTimer = setInterval(() => drawTick(session), 1000 / session.fps);
     return { ok: true };
   } catch (err) {
     await cleanupCapture(session);
@@ -447,6 +646,13 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
   switch (incoming.type) {
     case 'OFFSCREEN_START': {
       void startSession(incoming as OffscreenStartMessage).then(
+        (res) => sendResponse(res),
+        (err) => sendResponse({ ok: false, error: errorText(err) }),
+      );
+      return true;
+    }
+    case 'OFFSCREEN_START_HLS': {
+      void startHlsSession(incoming as OffscreenStartHlsMessage).then(
         (res) => sendResponse(res),
         (err) => sendResponse({ ok: false, error: errorText(err) }),
       );

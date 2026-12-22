@@ -148,13 +148,13 @@ async function createHarness(): Promise<Harness> {
   return h;
 }
 
-async function reachSaveReady(h: Harness, sessionId: string): Promise<void> {
+async function reachSaveReady(h: Harness, sessionId: string, filename = 'twitch/caedrel-20261222-120000.webm'): Promise<void> {
   await h.sendRuntime({
     target: 'background',
     type: 'REC_SAVE_READY',
     sessionId,
     blobUrl: 'blob:first',
-    filename: 'twitch/caedrel-20261222-120000.webm',
+    filename,
     size: 1234,
   });
   await waitFor(() => h.downloads.length === 1);
@@ -312,5 +312,41 @@ describe('background orchestration', () => {
     const rec = await h.state();
     expect(await h.startRecording(8, 'other')).toEqual({ ok: false, error: 'Уже идёт запись' });
     expect(await h.state()).toEqual(rec);
+  });
+
+  it('starts tabless HLS recording via offscreen without any tab or content script', async () => {
+    const h = await createHarness();
+    const seen: any[] = [];
+    h.setOffscreenResponder((msg) => {
+      seen.push(msg);
+      return { ok: true };
+    });
+    const res = await h.sendPopup({ type: 'START_HLS', channel: ' Shroud ', quality: 'low' });
+    expect(res).toEqual({ ok: true });
+    const recording = await h.state();
+    expect(recording).toMatchObject({ status: 'recording', channel: 'shroud' });
+    expect(recording.tabId).toBeUndefined();
+    const startMsg = seen.find((m) => m.type === 'OFFSCREEN_START_HLS');
+    expect(startMsg).toMatchObject({ target: 'offscreen', type: 'OFFSCREEN_START_HLS', channel: 'shroud', quality: 'low' });
+    expect(seen.some((m) => m.type === 'OFFSCREEN_START')).toBe(false);
+    expect(h.sentToTabs).toEqual([]);
+    expect(await h.sendPopup({ type: 'STOP' })).toEqual({ ok: true });
+    expect(seen.some((m) => m.type === 'OFFSCREEN_STOP')).toBe(true);
+    await waitFor(async () => (await h.state()).status === 'stopping');
+    const { sessionId } = await h.state();
+    await reachSaveReady(h, sessionId, 'twitch/shroud-20261223-010203.webm');
+    h.emitDownloadChanged({ id: 1, state: { current: 'complete' } });
+    await waitFor(async () => (await h.state()).status === 'saved');
+    expect(h.downloads[0].filename).toMatch(/^twitch\/shroud-\d{8}-\d{6}\.webm$/);
+  });
+
+  it('rejects START_HLS with an invalid channel or while busy', async () => {
+    const h = await createHarness();
+    expect(await h.sendPopup({ type: 'START_HLS', channel: 'bad name!' })).toEqual({
+      ok: false,
+      error: 'Укажите имя канала Twitch (латиница, цифры, _)',
+    });
+    expect(await h.sendPopup({ type: 'START_HLS', channel: 'shroud' })).toEqual({ ok: true });
+    expect(await h.sendPopup({ type: 'START_HLS', channel: 'other' })).toEqual({ ok: false, error: 'Уже идёт запись' });
   });
 });

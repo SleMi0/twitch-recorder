@@ -18,6 +18,7 @@
 | UI | Popup + offscreen-документ |
 | Платформа | Windows + Chrome (минимум Chrome 116) |
 | Параллельность | Одна активная запись |
+| Режим без вкладки | HLS-поток Twitch + IRC-чат в offscreen (без вкладки Twitch) |
 
 ## Вне рамок (MVP)
 
@@ -36,11 +37,15 @@ sidecar-файлы чата (JSONL/SRT/ASS), восстановление пос
   `sessionReducer`, создание offscreen-документа, пересылка команд, запуск
   `chrome.downloads.download` и обработка `chrome.downloads.onChanged`.
 - **Offscreen-документ** (`offscreen.html`, `reasons: ['USER_MEDIA']`) —
-  захват потока вкладки, отрисовка кадров видео + чата на `<canvas>`,
-  `MediaRecorder`, запись чанков в OPFS. Звук вкладки не воспроизводится
-  пользователю (`AudioContext` не создаётся): Chrome мьютит захваченную
-  вкладку, а аудиодорожка потока пишется в файл. Запись идёт в фоне, пока
-  вкладка открыта: popup можно закрыть, переключиться на другую вкладку.
+  захват потока вкладки ИЛИ воспроизведение HLS-потока канала через `hls.js`
+  (режим без вкладки: токен через GQL, playlist usher, звук через
+  `MediaElementAudioSourceNode` → `MediaStreamDestination`, не в динамики; чат
+  через IrcChatClient), отрисовка кадров видео + чата на `<canvas>`,
+  `MediaRecorder`, запись чанков в OPFS. В режиме вкладки звук не
+  воспроизводится пользователю (`AudioContext` не создаётся): Chrome мьютит
+  захваченную вкладку, а аудиодорожка потока пишется в файл. Запись идёт в
+  фоне, пока вкладка открыта (режим вкладки) или вообще без вкладки Twitch
+  (HLS-режим); popup можно закрыть.
 - **Content script** (`content.js` на `https://www.twitch.tv/*`) —
   `ChatWatcher`: `MutationObserver` по `document.body` (не по корню чата, чтобы
   перемонтирование/layout-изменения Twitch не ломали захват), парсинг новых
@@ -73,12 +78,18 @@ sidecar-файлы чата (JSONL/SRT/ASS), восстановление пос
 только свои сообщения.
 
 - Popup → background: `{ target: 'background', type: 'GET_STATE' }` →
-  `{ state: SessionState }`; `START` (`streamId`, `tabId`, `channel`) →
+  `{ state: SessionState }`; `START` (`streamId`, `tabId`, `channel`,
+  `quality?`) → `{ ok: true } | { ok: false, error: string }`; `START_HLS`
+  (`channel`, `quality?`) — запись без вкладки через GQL/HLS/IRC →
   `{ ok: true } | { ok: false, error: string }`; `STOP`, `RETRY_SAVE`,
-  `DISCARD` → `{ ok: boolean }`.
+  `DISCARD` → `{ ok: boolean }`. `quality`: `'high'` (1080p/30, по умолчанию)
+  или `'low'` (720p/24, экономный режим).
 - Background → offscreen: `OFFSCREEN_START` (`sessionId`, `streamId`, `tabId`,
   `channel`, `startedAt`) → `{ ok: true } | { ok: false, error }` (ответ после
-  старта `MediaRecorder`); `OFFSCREEN_STOP`; `OFFSCREEN_RETRY_SAVE`;
+  старта `MediaRecorder`); `OFFSCREEN_START_HLS` (`sessionId`, `channel`,
+  `startedAt`, `quality?`) — запуск записи без вкладки (GQL PlaybackAccessToken
+  → usher m3u8 → hls.js → video → AudioContext→MediaStreamDestination без
+  подключения к динамикам + IrcChatClient); `OFFSCREEN_STOP`; `OFFSCREEN_RETRY_SAVE`;
   `OFFSCREEN_SAVE_DONE` (ответ после очистки); `OFFSCREEN_SAVE_FAILED`;
   `OFFSCREEN_DISCARD` (ответ после удаления файла).
 - Background → content: `chrome.tabs.sendMessage(tabId, { type: 'CHAT_START',
@@ -149,7 +160,18 @@ interface ChatMessage {
   (`OverlayLayoutCache`: по новым сообщениям не чаще 10 Гц, обновление
   TTL/затухания 5 Гц), ширины текстовых токенов кэшируются WeakMap в
   рендерере.
-- **Видео 30 fps** (`FPS = 30`), битрейт 6 Мбит/с видео, 128 кбит/с аудио.
+- **Режим без вкладки.** `resolveHlsSource` получает `PlaybackAccessToken`
+  через GQL `streamPlaybackAccessToken` (публичный Client-ID web-клиента) и
+  строит URL `usher.ttvnw.net/api/channel/hls/<login>.m3u8`. Offscreen играет
+  поток через `hls.js` в скрытом `<video>`, звук маршрутизируется
+  `MediaElementAudioSourceNode` → `MediaStreamAudioDestinationNode` (без
+  `ctx.destination`, поэтому не слышен), чат — `IrcChatClient`
+  (`wss://irc-ws.chat.twitch.tv:443`, анонимный justinfan, теги
+  `twitch.tv/tags`, нативные emote по ID из тега `emotes`). Ограничения:
+  только нативные emote Twitch, без badges/7TV/BTTV/FFZ; реклама в HLS
+  попадает в запись; неофициальный API Twitch.
+- **Видео 30 fps** (`FPS = 30`), битрейт 6 Мбит/с видео, 128 кбит/с аудио;
+  профиль качества `high` — до 1080p/30, `low` — до 720p/24 (выбор в popup).
 - **Хранение emote-картинок:** `fetch` из offscreen с host permissions на
   `static-cdn.jtvnw.net`, `cdn.7tv.app`, `cdn.betterttv.net`,
   `cdn.frankerfacez.com`, затем `createImageBitmap`; кэш с дедупликацией и
@@ -164,7 +186,9 @@ interface ChatMessage {
 
 Host permissions: `https://www.twitch.tv/*`,
 `https://static-cdn.jtvnw.net/*`, `https://cdn.7tv.app/*`,
-`https://cdn.betterttv.net/*`, `https://cdn.frankerfacez.com/*`.
+`https://cdn.betterttv.net/*`, `https://cdn.frankerfacez.com/*`,
+`https://gql.twitch.tv/*`, `https://usher.ttvnw.net/*`,
+`https://*.ttvnw.net/*` (последние три — для режима без вкладки).
 
 ## Известные ограничения
 
@@ -174,11 +198,12 @@ Host permissions: `https://www.twitch.tv/*`,
   но пишется в файл; после остановки звук возвращается.
 - Запись идёт в фоне, пока вкладка Twitch открыта: popup можно закрыть,
   переключиться на другую вкладку или свернуть окно.
-- Вкладка должна оставаться открытой; закрытие/уход со страницы завершают
-  запись и запускают автосохранение. Записать без открытой вкладки нельзя:
-  `chrome.tabCapture` захватывает только существующую вкладку (она может быть
-  в фоне или в свёрнутом окне). Варианты без вкладки — отдельный HLS-загрузчик
-  потока или нативное приложение с ffmpeg/Streamlink — вне текущей реализации.
+- В режиме вкладки вкладка должна оставаться открытой; закрытие/уход со
+  страницы завершают запись и запускают автосохранение. Режим без вкладки
+  (`START_HLS`) не требует вкладки Twitch: тянет HLS-поток и IRC-чат сам, но
+  зависит от неофициальных GQL/IRC Twitch (при изменениях у Twitch может
+  потребовать обновления), не показывает badges и 7TV/BTTV/FFZ, включает
+  рекламу из потока.
 - Оверлей чата работает, если чат открыт в этой же вкладке Twitch; при
   вынесенном popout-чате или закрытой панели чата источника сообщений нет.
 - Реклама и DRM-контент: защищённое содержимое не захватывается.

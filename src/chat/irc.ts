@@ -1,0 +1,145 @@
+import type { ChatMessage, ChatPart } from '../shared/types';
+
+const EMOTE_BASE = 'https://static-cdn.jtvnw.net/emoticons/v2';
+
+export function emoteUrl(id: string): string {
+  return `${EMOTE_BASE}/${encodeURIComponent(id)}/default/dark/1.0`;
+}
+
+export function unescapeIrcTag(value: string): string {
+  const map: Record<string, string> = { s: ' ', n: '\n', ':': ';', r: '\r', '\\': '\\' };
+  return value.replace(/\\([sn:r\\])/g, (_, c: string) => map[c] ?? c);
+}
+
+export type IrcEvent =
+  | { type: 'message'; message: ChatMessage }
+  | { type: 'ping'; token: string }
+  | { type: 'other' };
+
+export function buildPartsFromEmotes(text: string, emotesTag: string): ChatPart[] {
+  if (!emotesTag) return text ? [{ type: 'text', text }] : [];
+  const chars = Array.from(text);
+  interface Range { start: number; end: number; id: string; }
+  const ranges: Range[] = [];
+  for (const group of emotesTag.split('/')) {
+    const [id, spans] = group.split(':');
+    if (!id || !spans) continue;
+    for (const span of spans.split(',')) {
+      const [s, e] = span.split('-').map(Number);
+      if (Number.isInteger(s) && Number.isInteger(e) && e >= s) ranges.push({ start: s, end: e, id });
+    }
+  }
+  ranges.sort((a, b) => a.start - b.start);
+  const parts: ChatPart[] = [];
+  let cursor = 0;
+  for (const range of ranges) {
+    if (range.start < cursor || range.end >= chars.length) continue;
+    if (range.start > cursor) parts.push({ type: 'text', text: chars.slice(cursor, range.start).join('') });
+    const alt = chars.slice(range.start, range.end + 1).join('');
+    parts.push({ type: 'emote', alt, src: emoteUrl(range.id) });
+    cursor = range.end + 1;
+  }
+  if (cursor < chars.length) parts.push({ type: 'text', text: chars.slice(cursor).join('') });
+  return parts;
+}
+
+export function parseIrcLine(line: string, ts: number, nextId: () => string): IrcEvent {
+  let rest = line.replace(/\r?\n$/, '');
+  const tags: Record<string, string> = {};
+
+  if (rest.startsWith('@')) {
+    const sp = rest.indexOf(' ');
+    if (sp < 0) return { type: 'other' };
+    for (const part of rest.slice(1, sp).split(';')) {
+      if (!part) continue;
+      const eq = part.indexOf('=');
+      if (eq < 0) tags[part] = '';
+      else tags[part.slice(0, eq)] = unescapeIrcTag(part.slice(eq + 1));
+    }
+    rest = rest.slice(sp + 1);
+  }
+
+  let nick = '';
+  if (rest.startsWith(':')) {
+    const sp = rest.indexOf(' ');
+    if (sp < 0) return { type: 'other' };
+    nick = rest.slice(1, sp).split('!')[0];
+    rest = rest.slice(sp + 1);
+  }
+
+  if (rest.startsWith('PING')) {
+    return { type: 'ping', token: rest.slice(4).trim().replace(/^:/, '') };
+  }
+
+  const match = rest.match(/^PRIVMSG\s+#\S+\s+:(.*)$/s);
+  if (!match) return { type: 'other' };
+  const text = match[1];
+  const parts = buildPartsFromEmotes(text, tags.emotes ?? '');
+  if (parts.length === 0) return { type: 'other' };
+
+  const author = tags['display-name'] || nick || 'unknown';
+  const color = tags.color ? `#${tags.color.replace(/^#/, '')}` : '#ffffff';
+  return {
+    type: 'message',
+    message: { id: nextId(), ts, author, color, parts },
+  };
+}
+
+export interface IrcSocketLike {
+  onopen: ((ev: unknown) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+  send(data: string): void;
+  close(): void;
+}
+
+/** Anonymous read-only Twitch chat over IRC WebSocket (used in tabless HLS mode). */
+export class IrcChatClient {
+  private socket: IrcSocketLike | null = null;
+  private closed = false;
+
+  constructor(
+    private readonly channel: string,
+    private readonly onMessage: (message: ChatMessage) => void,
+    private readonly socketFactory: (url: string) => IrcSocketLike = (url) => new WebSocket(url) as unknown as IrcSocketLike,
+  ) {}
+
+  connect(): void {
+    const socket = this.socketFactory('wss://irc-ws.chat.twitch.tv:443');
+    this.socket = socket;
+    socket.onopen = () => {
+      const nick = `justinfan${10000 + Math.floor(Math.random() * 80000)}`;
+      socket.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
+      socket.send('PASS SCHMOOPIIE');
+      socket.send(`NICK ${nick}`);
+      socket.send(`JOIN #${this.channel}`);
+    };
+    socket.onmessage = (event) => {
+      if (this.closed) return;
+      for (const line of String(event.data).split(/\r?\n/)) {
+        if (!line) continue;
+        const ev = parseIrcLine(line, Date.now(), () => crypto.randomUUID());
+        if (ev.type === 'ping') {
+          try {
+            socket.send(`PONG :${ev.token}`);
+          } catch {
+            // ignore
+          }
+        } else if (ev.type === 'message') {
+          this.onMessage(ev.message);
+        }
+      }
+    };
+    socket.onerror = () => {};
+  }
+
+  close(): void {
+    this.closed = true;
+    try {
+      this.socket?.close();
+    } catch {
+      // ignore
+    }
+    this.socket = null;
+  }
+}

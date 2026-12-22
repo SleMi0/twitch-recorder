@@ -19,7 +19,7 @@ export interface SessionState {
 }
 
 export type SessionEvent =
-  | { type: 'START'; sessionId: string; tabId: number; channel: string; startedAt: number }
+  | { type: 'START'; sessionId: string; tabId?: number; channel: string; startedAt: number }
   | { type: 'START_FAILED'; error?: string }
   | { type: 'REC_STARTED' }
   | { type: 'STOP' }
@@ -44,7 +44,7 @@ export function sessionReducer(state: SessionState, event: SessionEvent): Sessio
       return {
         status: 'starting',
         sessionId: event.sessionId,
-        tabId: event.tabId,
+        ...(event.tabId !== undefined ? { tabId: event.tabId } : {}),
         channel: event.channel,
         startedAt: event.startedAt,
       };

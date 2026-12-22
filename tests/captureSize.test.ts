@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_CAPTURE_HEIGHT, targetCanvasSize } from '../src/recorder/captureSize';
+import { qualityProfile } from '../src/recorder/quality';
 
 describe('targetCanvasSize', () => {
   it('keeps sizes up to 1080p unchanged', () => {
@@ -13,6 +14,14 @@ describe('targetCanvasSize', () => {
     expect(targetCanvasSize(3840, 2160)).toEqual({ width: 1920, height: 1080 });
     expect(targetCanvasSize(3440, 1440)).toEqual({ width: 2580, height: 1080 });
     expect(targetCanvasSize(1080, 1920)).toEqual({ width: 608, height: 1080 });
+  });
+
+  it('supports smaller maxHeight for economy mode', () => {
+    expect(targetCanvasSize(2560, 1440, 720)).toEqual({ width: 1280, height: 720 });
+    expect(targetCanvasSize(1920, 1080, 720)).toEqual({ width: 1280, height: 720 });
+    expect(qualityProfile('high')).toEqual({ maxHeight: 1080, fps: 30 });
+    expect(qualityProfile('low')).toEqual({ maxHeight: 720, fps: 24 });
+    expect(qualityProfile(undefined)).toEqual({ maxHeight: 1080, fps: 30 });
   });
 
   it('rejects non-positive dimensions', () => {

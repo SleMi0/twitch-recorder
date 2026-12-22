@@ -101,6 +101,7 @@ async function handleStart(req: Extract<BackgroundRequest, { type: 'START' }>): 
       tabId: req.tabId,
       channel: req.channel,
       startedAt: next.startedAt,
+      quality: req.quality,
     });
     if (res?.ok) {
       apply(stored, { type: 'REC_STARTED' });
@@ -108,6 +109,54 @@ async function handleStart(req: Extract<BackgroundRequest, { type: 'START' }>): 
       return { ok: true };
     }
     const error = res?.error ?? 'Не удалось запустить запись';
+    apply(stored, { type: 'START_FAILED', error });
+    await persist(stored);
+    return { ok: false, error };
+  } catch (err) {
+    const error = errorText(err);
+    apply(stored, { type: 'START_FAILED', error });
+    await persist(stored);
+    return { ok: false, error };
+  }
+}
+
+async function handleStartHls(
+  req: Extract<BackgroundRequest, { type: 'START_HLS' }>,
+): Promise<OkResponse> {
+  const channel = channelFromUrl(`https://www.twitch.tv/${req.channel.trim().toLowerCase()}`);
+  if (!channel) return { ok: false, error: 'Укажите имя канала Twitch (латиница, цифры, _)' };
+
+  const stored = await load();
+  const next = sessionReducer(stored.session, {
+    type: 'START',
+    sessionId: crypto.randomUUID(),
+    channel,
+    startedAt: Date.now(),
+  });
+  if (next.status !== 'starting' || !next.sessionId || next.startedAt === undefined) {
+    return { ok: false, error: 'Уже идёт запись' };
+  }
+  const sessionId = next.sessionId;
+  stored.session = next;
+  stored.downloadId = undefined;
+  await persist(stored);
+
+  try {
+    await ensureOffscreen();
+    const res = await sendToOffscreen({
+      target: 'offscreen',
+      type: 'OFFSCREEN_START_HLS',
+      sessionId,
+      channel,
+      startedAt: next.startedAt,
+      quality: req.quality,
+    });
+    if (res?.ok) {
+      apply(stored, { type: 'REC_STARTED' });
+      await persist(stored);
+      return { ok: true };
+    }
+    const error = res?.error ?? 'Не удалось запустить запись без вкладки';
     apply(stored, { type: 'START_FAILED', error });
     await persist(stored);
     return { ok: false, error };
@@ -168,6 +217,8 @@ async function handleRequest(req: BackgroundRequest): Promise<unknown> {
     }
     case 'START':
       return handleStart(req);
+    case 'START_HLS':
+      return handleStartHls(req);
     case 'STOP':
       return handleStop();
     case 'RETRY_SAVE':
@@ -317,6 +368,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
   if (
     candidate.type === 'GET_STATE' ||
     candidate.type === 'START' ||
+    candidate.type === 'START_HLS' ||
     candidate.type === 'STOP' ||
     candidate.type === 'RETRY_SAVE' ||
     candidate.type === 'DISCARD'

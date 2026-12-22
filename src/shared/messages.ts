@@ -1,5 +1,6 @@
 import type { ChatMessage } from './types';
 import type { SessionState } from './session';
+import type { RecordingQuality } from '../recorder/quality';
 
 // Popup -> background
 export interface GetStateRequest {
@@ -12,6 +13,13 @@ export interface StartRequest {
   streamId: string;
   tabId: number;
   channel: string;
+  quality?: RecordingQuality;
+}
+export interface StartHlsRequest {
+  target: 'background';
+  type: 'START_HLS';
+  channel: string;
+  quality?: RecordingQuality;
 }
 export interface StopRequest {
   target: 'background';
@@ -28,6 +36,7 @@ export interface DiscardRequest {
 export type BackgroundRequest =
   | GetStateRequest
   | StartRequest
+  | StartHlsRequest
   | StopRequest
   | RetrySaveRequest
   | DiscardRequest;
@@ -49,6 +58,15 @@ export interface OffscreenStartMessage {
   tabId: number;
   channel: string;
   startedAt: number;
+  quality?: RecordingQuality;
+}
+export interface OffscreenStartHlsMessage {
+  target: 'offscreen';
+  type: 'OFFSCREEN_START_HLS';
+  sessionId: string;
+  channel: string;
+  startedAt: number;
+  quality?: RecordingQuality;
 }
 export interface OffscreenStopMessage {
   target: 'offscreen';
@@ -79,6 +97,7 @@ export interface ChatMessageToOffscreen {
 }
 export type OffscreenIncoming =
   | OffscreenStartMessage
+  | OffscreenStartHlsMessage
   | OffscreenStopMessage
   | OffscreenRetrySaveMessage
   | OffscreenSaveDoneMessage

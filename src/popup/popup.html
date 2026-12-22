@@ -10,8 +10,18 @@
       <h1>Twitch Recorder</h1>
       <p id="status" role="status">Загрузка…</p>
       <p id="timer" hidden></p>
+      <label class="field">Канал Twitch для записи без вкладки
+        <input id="hls-channel" type="text" placeholder="например, shroud" autocomplete="off" spellcheck="false" />
+      </label>
+      <label class="field">Качество записи
+        <select id="quality">
+          <option value="high">1080p / 30 fps</option>
+          <option value="low">720p / 24 fps (экономно)</option>
+        </select>
+      </label>
       <div id="actions">
         <button type="button" data-action="start">Начать запись</button>
+        <button type="button" data-action="start-hls">Записать без вкладки</button>
         <button type="button" data-action="stop">Остановить</button>
         <button type="button" data-action="retry">Повторить сохранение</button>
         <button type="button" data-action="discard">Удалить</button>

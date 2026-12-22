@@ -11,7 +11,10 @@
     "https://static-cdn.jtvnw.net/*",
     "https://cdn.7tv.app/*",
     "https://cdn.betterttv.net/*",
-    "https://cdn.frankerfacez.com/*"
+    "https://cdn.frankerfacez.com/*",
+    "https://gql.twitch.tv/*",
+    "https://usher.ttvnw.net/*",
+    "https://*.ttvnw.net/*"
   ],
   "content_scripts": [
     { "matches": ["https://www.twitch.tv/*"], "js": ["content.js"], "run_at": "document_idle" }

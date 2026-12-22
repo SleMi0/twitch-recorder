@@ -1,13 +1,16 @@
 import { channelFromUrl } from '../shared/channel';
 import type { BackgroundRequest, GetStateResponse, OkResponse } from '../shared/messages';
+import type { RecordingQuality } from '../recorder/quality';
 import { IDLE_SESSION, type SessionState } from '../shared/session';
 import { popupView, type PopupAction, type PopupView } from './view';
 
-type ActionName = Exclude<PopupAction, null>;
+type ActionName = Exclude<PopupAction, null> | 'start-hls';
 
 const statusEl = document.getElementById('status');
 const timerEl = document.getElementById('timer');
 const actionsEl = document.getElementById('actions');
+const hlsChannelEl = document.getElementById('hls-channel') as HTMLInputElement | null;
+const qualityEl = document.getElementById('quality') as HTMLSelectElement | null;
 
 if (!statusEl || !timerEl || !actionsEl) {
   throw new Error('Popup markup is incomplete');
@@ -22,6 +25,11 @@ let channel: string | null = null;
 let latestState: SessionState = IDLE_SESSION;
 let notice: string | null = null;
 let busy = false;
+let quality: RecordingQuality = 'high';
+
+function currentQuality(): RecordingQuality {
+  return qualityEl?.value === 'low' ? 'low' : 'high';
+}
 
 function sendToBackground<T>(message: BackgroundRequest): Promise<T | undefined> {
   return chrome.runtime.sendMessage(message).catch(() => undefined) as Promise<T | undefined>;
@@ -34,9 +42,15 @@ function formatElapsed(startedAt: number): string {
   return `${mm}:${ss}`;
 }
 
-function renderActions(actions: PopupAction[]): void {
+function renderActions(actions: PopupAction[], state: SessionState): void {
+  const canStartTabless = state.status === 'idle' || state.status === 'saved';
   actionsNode.querySelectorAll<HTMLButtonElement>('button[data-action]').forEach((btn) => {
     const action = btn.dataset.action as ActionName;
+    if (action === 'start-hls') {
+      btn.hidden = !canStartTabless;
+      btn.disabled = busy;
+      return;
+    }
     btn.hidden = !actions.includes(action);
     btn.disabled = busy;
   });
@@ -58,7 +72,7 @@ function render(): void {
     timerNode.hidden = true;
   }
 
-  renderActions(view.actions);
+  renderActions(view.actions, state);
 }
 
 async function refresh(): Promise<void> {
@@ -83,11 +97,29 @@ async function runAction(action: ActionName): Promise<void> {
         streamId,
         tabId: activeTab.id,
         channel,
+        quality: currentQuality(),
       });
       if (!res?.ok) notice = res?.error ?? 'Не удалось запустить запись';
     } catch (err) {
       notice = err instanceof Error ? err.message : String(err);
     }
+    return;
+  }
+
+  if (action === 'start-hls') {
+    const raw = (hlsChannelEl?.value ?? '').trim().toLowerCase();
+    const targetChannel = channelFromUrl(`https://www.twitch.tv/${raw}`);
+    if (!targetChannel) {
+      notice = 'Укажите имя канала Twitch (латиница, цифры, _)';
+      return;
+    }
+    const res = await sendToBackground<OkResponse>({
+      target: 'background',
+      type: 'START_HLS',
+      channel: targetChannel,
+      quality: currentQuality(),
+    });
+    if (!res?.ok) notice = res?.error ?? 'Не удалось запустить запись без вкладки';
     return;
   }
 
@@ -127,6 +159,14 @@ async function init(): Promise<void> {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
   activeTab = tabs[0] ?? null;
   channel = channelFromUrl(activeTab?.url);
+  if (channel && hlsChannelEl && !hlsChannelEl.value) hlsChannelEl.value = channel;
+  const saved = await chrome.storage.local.get('quality').catch(() => ({}) as Record<string, unknown>);
+  if (saved && (saved as { quality?: string }).quality === 'low') quality = 'low';
+  if (qualityEl) qualityEl.value = quality;
+  qualityEl?.addEventListener('change', () => {
+    quality = currentQuality();
+    void chrome.storage.local.set({ quality }).catch(() => {});
+  });
   await refresh();
   setInterval(() => {
     void refresh();
