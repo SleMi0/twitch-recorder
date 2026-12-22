@@ -115,7 +115,11 @@ export function parseIrcLine(
 
   const match = rest.match(/^PRIVMSG\s+#\S+\s+:(.*)$/s);
   if (!match) return { type: 'other' };
-  const text = match[1];
+  let text = match[1];
+  // /me messages arrive wrapped in CTCP ACTION control chars; strip them so
+  // whitespace-token emote matching works for the first/last word too.
+  const action = text.match(/^\u0001ACTION ([\s\S]*)\u0001$/);
+  if (action) text = action[1];
   const parts = applyThirdPartyEmotes(buildPartsFromEmotes(text, tags.emotes ?? ''), resolveEmote);
   if (parts.length === 0) return { type: 'other' };
 

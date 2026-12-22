@@ -71,6 +71,29 @@ describe('IRC chat parser', () => {
     });
   });
 
+  it('renders 7TV emotes in /me (CTCP ACTION) messages', () => {
+    const resolver = (name: string) => (name === 'KEKW' ? 'https://cdn.7tv.app/emote/k1/2x.webp' : null);
+    const ev = parseIrcLine(
+      ':bob!bob@bob.tmi.twitch.tv PRIVMSG #shroud :\u0001ACTION waves KEKW\u0001',
+      7,
+      () => 'm1',
+      resolver,
+    );
+    expect(ev).toEqual({
+      type: 'message',
+      message: {
+        id: 'm1',
+        ts: 7,
+        author: 'bob',
+        color: '#ffffff',
+        parts: [
+          { type: 'text', text: 'waves ' },
+          { type: 'emote', alt: 'KEKW', src: 'https://cdn.7tv.app/emote/k1/2x.webp' },
+        ],
+      },
+    });
+  });
+
   it('keeps native Twitch emotes untouched when a 7TV resolver is active', () => {
     const resolver = (name: string) => (name === 'Kappa' ? 'https://wrong' : null);
     const ev = parseIrcLine(

@@ -173,7 +173,9 @@ interface ChatMessage {
   `7tv.io/v3/users/twitch/<id>` (2x.webp с CDN 7TV); IRC-слова, совпадающие с
   именами emote, заменяются на emote-части (`applyThirdPartyEmotes`).
   Ограничения: без badges и BTTV/FFZ; 7TV-смайлы только по словам из IRC;
-  реклама в HLS попадает в запись; неофициальный API Twitch.
+  zero-width 7TV-смайлы рисуются как обычные (без наложения на предыдущий);
+  CTCP-обёртка `/me` снимается перед разбором; реклама в HLS попадает в
+  запись; неофициальный API Twitch.
 - **Видео 30 fps** (`FPS = 30`), битрейт 6 Мбит/с видео, 128 кбит/с аудио;
   профиль качества `high` — до 1080p/30, `low` — до 720p/24 (выбор в popup).
 - **Хранение emote-картинок:** `fetch` из offscreen с host permissions на
