@@ -119,6 +119,7 @@ interface Setup {
   setEndTrackOnPlay: (v: boolean) => void;
   setStartError: (err: Error | null) => void;
   audioContextCreated: () => number;
+  ctxOptions: () => unknown;
 }
 
 async function setup(): Promise<Setup> {
@@ -141,7 +142,11 @@ async function setup(): Promise<Setup> {
     strokeText: vi.fn(),
     fillText: vi.fn(),
   };
-  canvasEl.getContext = (() => ctx) as any;
+  let capturedCtxOptions: unknown = null;
+  canvasEl.getContext = ((_type: string, options?: unknown) => {
+    capturedCtxOptions = options;
+    return ctx;
+  }) as any;
 
   const outputTracks: FakeTrack[] = [];
   canvasEl.captureStream = (() => new FakeStream([new FakeTrack('video')])) as any;
@@ -284,6 +289,7 @@ async function setup(): Promise<Setup> {
       startError = err;
     },
     audioContextCreated: () => audioContextCount,
+    ctxOptions: () => capturedCtxOptions,
   };
 }
 
@@ -414,6 +420,7 @@ describe('offscreen recorder lifecycle', () => {
 
   it('records the captured audio track without playing it back to the user', async () => {
     const h = await setup();
+    expect(h.ctxOptions()).toEqual({ alpha: false });
     expect(await h.send(startMsg('s1'))).toEqual({ ok: true });
     expect(h.audioContextCreated()).toBe(0);
     expect(h.recorders[0].stream.getAudioTracks()).toHaveLength(1);

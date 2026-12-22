@@ -1,7 +1,29 @@
 import type { OverlayConfig } from './config';
-import type { OverlayBlock } from './layout';
+import type { OverlayBlock, OverlayToken } from './layout';
 
 export type EmoteLookup = (src: string) => ImageBitmap | null;
+
+interface CachedWidth {
+  fontSize: number;
+  width: number;
+}
+
+// Blocks are reused across frames; measuring every token on every 30fps draw
+// was unnecessary canvas work.
+const tokenWidths = new WeakMap<OverlayToken, CachedWidth>();
+
+function tokenWidth(
+  ctx: CanvasRenderingContext2D,
+  token: OverlayToken,
+  text: string,
+  fontSize: number,
+): number {
+  const cached = tokenWidths.get(token);
+  if (cached && cached.fontSize === fontSize) return cached.width;
+  const width = ctx.measureText(text).width;
+  tokenWidths.set(token, { fontSize, width });
+  return width;
+}
 
 export function drawOverlay(
   ctx: CanvasRenderingContext2D,
@@ -43,7 +65,7 @@ export function drawOverlay(
           ctx.strokeText(token.text, tx, ty);
           ctx.fillStyle = token.color;
           ctx.fillText(token.text, tx, ty);
-          tx += ctx.measureText(token.text).width;
+          tx += tokenWidth(ctx, token, token.text, cfg.fontSize);
         } else {
           const bitmap = getEmote(token.src);
           if (bitmap) {
@@ -55,7 +77,7 @@ export function drawOverlay(
             ctx.strokeText(token.alt, tx, ty);
             ctx.fillStyle = '#ffffff';
             ctx.fillText(token.alt, tx, ty);
-            tx += ctx.measureText(token.alt).width;
+            tx += tokenWidth(ctx, token, token.alt, cfg.fontSize);
           } else {
             tx += cfg.fontSize;
           }

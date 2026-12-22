@@ -7,19 +7,21 @@ const line = (id: string, text: string) =>
   `<span class="chat-line__message-body"><span class="text-fragment">${text}</span></span></div>`;
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-function setup() {
+function setup(options: { seedLimit?: number; observeBody?: boolean } = {}) {
   document.body.innerHTML = `<div class="chat-scroller">${line('old', 'old')}</div>`;
   const root = document.querySelector('.chat-scroller')!;
   const got: string[] = [];
   let n = 0;
-  const w = new ChatWatcher(root, (m) => got.push(`${m.id}:${m.author}:${(m.parts[0] as any).text}`), {
-    now: () => 1000, nextId: () => `id${++n}`,
-  });
+  const w = new ChatWatcher(
+    options.observeBody ? document.body : root,
+    (m) => got.push(`${m.id}:${m.author}:${(m.parts[0] as any).text}`),
+    { now: () => 1000, nextId: () => `id${++n}`, seedLimit: options.seedLimit ?? 0 },
+  );
   return { root, got, w };
 }
 
 describe('ChatWatcher', () => {
-  it('ignores pre-existing lines and emits appended lines once', async () => {
+  it('emits appended lines once when seeding is disabled', async () => {
     const { root, got, w } = setup();
     w.start();
     root.insertAdjacentHTML('beforeend', line('1', 'hi'));
@@ -28,6 +30,26 @@ describe('ChatWatcher', () => {
     await tick();
     expect(got).toEqual(['id1:u1:hi', 'id2:u2:yo']);
   });
+
+  it('seeds recent existing lines on start up to seedLimit', () => {
+    document.body.innerHTML =
+      `<div class="chat-scroller">${['a', 'b', 'c', 'd'].map((x) => line(x, x)).join('')}</div>`;
+    const root = document.querySelector('.chat-scroller')!;
+    const got: string[] = [];
+    let n = 0;
+    const w = new ChatWatcher(root, (m) => got.push(`${m.id}:${m.author}:${(m.parts[0] as any).text}`), {
+      now: () => 1000,
+      nextId: () => `id${++n}`,
+      seedLimit: 2,
+    });
+    w.start();
+    expect(got).toEqual(['id1:uc:c', 'id2:ud:d']);
+    root.insertAdjacentHTML('beforeend', line('e', 'e'));
+    return tick().then(() => {
+      expect(got).toEqual(['id1:uc:c', 'id2:ud:d', 'id3:ue:e']);
+    });
+  });
+
   it('does not re-emit when a mutated node is inside an already seen line', async () => {
     const { root, got, w } = setup();
     w.start();
@@ -38,6 +60,34 @@ describe('ChatWatcher', () => {
     await tick();
     expect(got).toEqual(['id1:u1:hi']);
   });
+
+  it('retries a line that was inserted before its content was ready', async () => {
+    const { root, got, w } = setup();
+    w.start();
+    root.insertAdjacentHTML('beforeend', '<div class="chat-line__message" data-id="late"></div>');
+    await tick();
+    expect(got).toEqual([]);
+    document.querySelector('[data-id="late"]')!.insertAdjacentHTML(
+      'beforeend',
+      '<button data-a-target="chat-message-username">ulate</button>' +
+        '<span class="chat-line__message-body"><span class="text-fragment">ready</span></span>',
+    );
+    await tick();
+    expect(got).toEqual(['id1:ulate:ready']);
+    document.querySelector('[data-id="late"] .chat-line__message-body')!
+      .insertAdjacentHTML('beforeend', '<span class="text-fragment">!</span>');
+    await tick();
+    expect(got).toEqual(['id1:ulate:ready']);
+  });
+
+  it('keeps watching after the chat container is replaced when attached to the page body', async () => {
+    const { got, w } = setup({ observeBody: true });
+    w.start();
+    document.body.innerHTML = `<div class="chat-room">${line('new', 'fresh')}</div>`;
+    await tick();
+    expect(got).toEqual(['id1:unew:fresh']);
+  });
+
   it('stop disconnects the observer', async () => {
     const { root, got, w } = setup();
     w.start();

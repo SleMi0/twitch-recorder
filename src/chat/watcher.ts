@@ -5,6 +5,8 @@ import { CHAT_SELECTORS } from './selectors';
 export interface ChatWatcherDeps {
   now?: () => number;
   nextId?: () => string;
+  /** How many already visible chat lines to show immediately on start. */
+  seedLimit?: number;
 }
 
 export class ChatWatcher {
@@ -12,6 +14,7 @@ export class ChatWatcher {
   private observer: MutationObserver | null = null;
   private readonly now: () => number;
   private readonly nextId: () => string;
+  private readonly seedLimit: number;
 
   constructor(
     private readonly root: Element,
@@ -20,11 +23,22 @@ export class ChatWatcher {
   ) {
     this.now = deps.now ?? (() => Date.now());
     this.nextId = deps.nextId ?? (() => crypto.randomUUID());
+    this.seedLimit = deps.seedLimit ?? 6;
   }
 
   start(): void {
     if (this.observer) return;
-    this.root.querySelectorAll(CHAT_SELECTORS.line).forEach((el) => this.seen.add(el));
+    const existing = Array.from(this.root.querySelectorAll(CHAT_SELECTORS.line));
+    existing.forEach((el) => this.seen.add(el));
+
+    // Overlay should appear immediately even on quiet chats or right after start.
+    if (this.seedLimit > 0) {
+      for (const line of existing.slice(-this.seedLimit)) {
+        const msg = parseChatLine(line, this.nextId(), this.now());
+        if (msg) this.onMessage(msg);
+      }
+    }
+
     this.observer = new MutationObserver((records) => this.handle(records));
     this.observer.observe(this.root, { childList: true, subtree: true });
   }
@@ -40,7 +54,10 @@ export class ChatWatcher {
         if (node.nodeType !== 1) continue;
         const el = node as Element;
         const closest = el.closest(CHAT_SELECTORS.line);
-        if (closest) this.process(closest);
+        if (closest) {
+          this.process(closest);
+          continue;
+        }
         el.querySelectorAll(CHAT_SELECTORS.line).forEach((line) => this.process(line));
       }
     }
@@ -48,8 +65,11 @@ export class ChatWatcher {
 
   private process(line: Element): void {
     if (this.seen.has(line)) return;
+    const msg = parseChatLine(line, '', this.now());
+    // A line can be inserted before React fills in its author/body; if parsing
+    // fails, leave it unseen so a later mutation retries it.
+    if (!msg) return;
     this.seen.add(line);
-    const msg = parseChatLine(line, this.nextId(), this.now());
-    if (msg) this.onMessage(msg);
+    this.onMessage({ ...msg, id: this.nextId() });
   }
 }

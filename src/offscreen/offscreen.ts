@@ -1,8 +1,9 @@
 import { drawFrame } from '../recorder/compositor';
 import { overlayConfigFor, type OverlayConfig } from '../overlay/config';
 import { EmoteCache } from '../overlay/emoteCache';
-import { layoutOverlay } from '../overlay/layout';
 import { ChatBuffer } from '../recorder/chatBuffer';
+import { targetCanvasSize } from '../recorder/captureSize';
+import { OverlayLayoutCache } from '../recorder/overlayCache';
 import {
   AUDIO_BPS,
   CHAT_BUFFER_LIMIT,
@@ -28,7 +29,8 @@ if (!canvas || !video) {
 
 const canvasEl: HTMLCanvasElement = canvas;
 const videoEl: HTMLVideoElement = video;
-const ctx = canvasEl.getContext('2d');
+// Opaque context: avoids a VP9/H.264 alpha plane in the recording and speeds up encoding.
+const ctx = canvasEl.getContext('2d', { alpha: false });
 if (!ctx) {
   throw new Error('Canvas 2D context is unavailable');
 }
@@ -51,6 +53,7 @@ interface Session {
   store: ChunkStore | null;
   drawTimer: ReturnType<typeof setInterval> | null;
   cfg: OverlayConfig | null;
+  layoutCache: OverlayLayoutCache;
   writeChain: Promise<void>;
   writeError: unknown;
   pendingFile: File | null;
@@ -101,23 +104,26 @@ function waitForVideoDimensions(
 function drawTick(session: Session): void {
   try {
     if (!session.cfg) return;
-    if (
-      videoEl.videoWidth > 0 &&
-      videoEl.videoHeight > 0 &&
-      (canvasEl.width !== videoEl.videoWidth || canvasEl.height !== videoEl.videoHeight)
-    ) {
-      canvasEl.width = videoEl.videoWidth;
-      canvasEl.height = videoEl.videoHeight;
-      session.cfg = overlayConfigFor(canvasEl.width, canvasEl.height);
+    if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+      const target = targetCanvasSize(videoEl.videoWidth, videoEl.videoHeight);
+      if (canvasEl.width !== target.width || canvasEl.height !== target.height) {
+        canvasEl.width = target.width;
+        canvasEl.height = target.height;
+        session.cfg = overlayConfigFor(canvasEl.width, canvasEl.height);
+      }
     }
     const cfg = session.cfg;
     const measure = (text: string, fontSize: number): number => {
       context.font = `${fontSize}px "Segoe UI", sans-serif`;
       return context.measureText(text).width;
     };
-    const blocks = layoutOverlay(buffer.snapshot(), Date.now(), cfg, measure, (src) => {
-      return emoteCache.get(src) !== null;
-    });
+    const blocks = session.layoutCache.get(
+      buffer.snapshot(),
+      Date.now(),
+      cfg,
+      measure,
+      (src) => emoteCache.get(src) !== null,
+    );
     drawFrame(context, videoEl, cfg, blocks, (src) => emoteCache.get(src));
   } catch (err) {
     console.error('drawTick failed', err);
@@ -173,6 +179,7 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     store: null,
     drawTimer: null,
     cfg: null,
+    layoutCache: new OverlayLayoutCache(),
     writeChain: Promise.resolve(),
     writeError: null,
     pendingFile: null,
@@ -208,8 +215,9 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     await waitForVideoDimensions(videoEl, sourceVideoTrack);
     ensureLive();
 
-    canvasEl.width = videoEl.videoWidth;
-    canvasEl.height = videoEl.videoHeight;
+    const target = targetCanvasSize(videoEl.videoWidth, videoEl.videoHeight);
+    canvasEl.width = target.width;
+    canvasEl.height = target.height;
     session.cfg = overlayConfigFor(canvasEl.width, canvasEl.height);
 
     const canvasStream = canvasEl.captureStream(FPS);
@@ -459,6 +467,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
         incoming.message
       ) {
         buffer.push(incoming.message);
+        session.layoutCache.invalidate();
       }
       return;
     }
