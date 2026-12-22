@@ -1,6 +1,7 @@
 import { channelFromUrl } from '../shared/channel';
 import type { BackgroundRequest, GetStateResponse, OkResponse } from '../shared/messages';
 import type { RecordingQuality } from '../recorder/quality';
+import { isRecordingQuality } from '../recorder/quality';
 import { IDLE_SESSION, type SessionState } from '../shared/session';
 import { popupView, type PopupAction, type PopupView } from './view';
 
@@ -28,7 +29,8 @@ let busy = false;
 let quality: RecordingQuality = 'high';
 
 function currentQuality(): RecordingQuality {
-  return qualityEl?.value === 'low' ? 'low' : 'high';
+  const value = qualityEl?.value;
+  return isRecordingQuality(value) ? value : 'high';
 }
 
 function sendToBackground<T>(message: BackgroundRequest): Promise<T | undefined> {
@@ -162,7 +164,8 @@ async function init(): Promise<void> {
   channel = channelFromUrl(activeTab?.url);
   if (channel && hlsChannelEl && !hlsChannelEl.value) hlsChannelEl.value = channel;
   const saved = await chrome.storage.local.get('quality').catch(() => ({}) as Record<string, unknown>);
-  if (saved && (saved as { quality?: string }).quality === 'low') quality = 'low';
+  const storedQuality = saved ? (saved as { quality?: unknown }).quality : undefined;
+  if (isRecordingQuality(storedQuality)) quality = storedQuality;
   if (qualityEl) qualityEl.value = quality;
   qualityEl?.addEventListener('change', () => {
     quality = currentQuality();

@@ -137,12 +137,14 @@ async function setup(): Promise<Setup> {
     textAlign: 'left',
     globalAlpha: 1,
     fillRect: vi.fn(),
+    clearRect: vi.fn(),
     drawImage: vi.fn(),
     measureText: (text: string) => ({ width: text.length * 8 }),
     strokeText: vi.fn(),
     fillText: vi.fn(),
   };
   let capturedCtxOptions: unknown = null;
+  (HTMLCanvasElement.prototype as any).getContext = () => ctx;
   canvasEl.getContext = ((_type: string, options?: unknown) => {
     capturedCtxOptions = options;
     return ctx;

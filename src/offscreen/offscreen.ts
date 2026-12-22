@@ -3,18 +3,19 @@ import { fetch7tvEmotes } from '../chat/sevenTv';
 import { ChatSyncQueue, estimateChatDelaySeconds } from '../chat/syncQueue';
 import { SevenTvCosmeticsService } from '../chat/cosmetics';
 import { fetchTwitchBadges, resolveBadge } from '../chat/twitchBadges';
-import { drawFrame } from '../recorder/compositor';
+import { drawCompositedFrame } from '../recorder/compositor';
 import { overlayConfigFor, type OverlayConfig } from '../overlay/config';
 import { EmoteCache } from '../overlay/emoteCache';
+import { drawOverlay } from '../overlay/renderer';
 import { ChatBuffer } from '../recorder/chatBuffer';
 import { targetCanvasSize } from '../recorder/captureSize';
 import { resolveHlsSource } from '../recorder/hlsSource';
+import { selectHlsLevelIndex } from '../recorder/hlsLevels';
 import { OverlayLayoutCache } from '../recorder/overlayCache';
 import {
   AUDIO_BPS,
   CHAT_BUFFER_LIMIT,
   TIMESLICE_MS,
-  VIDEO_BPS,
 } from '../recorder/constants';
 import { pickMimeType } from '../recorder/mime';
 import { qualityProfile } from '../recorder/quality';
@@ -73,7 +74,7 @@ interface Session {
   mode: SessionMode;
   phase: SessionPhase;
   fps: number;
-  maxHeight: number;
+  maxHeight: number | null;
   stream: MediaStream | null;
   outputStream: MediaStream | null;
   recorder: MediaRecorder | null;
@@ -81,6 +82,11 @@ interface Session {
   drawTimer: ReturnType<typeof setInterval> | null;
   cfg: OverlayConfig | null;
   layoutCache: OverlayLayoutCache;
+  overlayCanvas: HTMLCanvasElement | null;
+  overlayCtx: CanvasRenderingContext2D | null;
+  overlayBlocks: unknown;
+  overlayCfg: OverlayConfig | null;
+  overlayActive: boolean;
   chatActive: boolean;
   hls: HlsInstance | null;
   irc: IrcChatClient | null;
@@ -133,6 +139,19 @@ function waitForVideoDimensions(
   });
 }
 
+function setupOverlayCanvas(session: Session, width: number, height: number): void {
+  const layer = document.createElement('canvas');
+  layer.width = width;
+  layer.height = height;
+  const layerCtx = layer.getContext('2d');
+  if (!layerCtx) throw new Error('Overlay canvas 2D context is unavailable');
+  session.overlayCanvas = layer;
+  session.overlayCtx = layerCtx;
+  session.overlayBlocks = null;
+  session.overlayCfg = null;
+  session.overlayActive = false;
+}
+
 function drawTick(session: Session): void {
   try {
     if (!session.cfg) return;
@@ -151,14 +170,46 @@ function drawTick(session: Session): void {
       context.font = `${fontSize}px "Segoe UI", sans-serif`;
       return context.measureText(text).width;
     };
+    // Layout refreshes at 10Hz (fade/TTL/emote cache updates); at 60fps the
+    // text overlay itself is rendered into a cached transparent layer and
+    // composited with a single drawImage instead of redrawing every glyph.
     const blocks = session.layoutCache.get(
       buffer.snapshot(),
       Date.now(),
       cfg,
       measure,
       (src) => emoteCache.get(src) !== null,
+      100,
+      100,
     );
-    drawFrame(context, videoEl, cfg, blocks, (src) => emoteCache.get(src), session.chatActive);
+    const overlay = session.overlayCanvas;
+    const overlayCtx = session.overlayCtx;
+    if (overlay && overlayCtx) {
+      const needsRedraw =
+        blocks !== session.overlayBlocks ||
+        session.overlayActive !== session.chatActive ||
+        session.overlayCfg !== cfg;
+      if (needsRedraw) {
+        overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+        drawOverlay(
+          overlayCtx,
+          cfg,
+          blocks,
+          (src) => emoteCache.get(src),
+          overlay.width,
+          overlay.height,
+          session.chatActive,
+        );
+        session.overlayBlocks = blocks;
+        session.overlayActive = session.chatActive;
+        session.overlayCfg = cfg;
+      }
+    }
+    drawCompositedFrame(
+      context,
+      videoEl,
+      session.chatActive && session.overlayCanvas ? session.overlayCanvas : null,
+    );
   } catch (err) {
     console.error('drawTick failed', err);
   }
@@ -239,6 +290,11 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     drawTimer: null,
     cfg: null,
     layoutCache: new OverlayLayoutCache(),
+    overlayCanvas: null,
+    overlayCtx: null,
+    overlayBlocks: null,
+    overlayCfg: null,
+    overlayActive: false,
     chatActive: false,
     hls: null,
     irc: null,
@@ -284,6 +340,7 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     canvasEl.width = target.width;
     canvasEl.height = target.height;
     session.cfg = overlayConfigFor(canvasEl.width, canvasEl.height);
+    setupOverlayCanvas(session, canvasEl.width, canvasEl.height);
 
     const canvasStream = canvasEl.captureStream(session.fps);
     const tracks: MediaStreamTrack[] = [canvasStream.getVideoTracks()[0]];
@@ -297,7 +354,7 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
 
     const recorder = new MediaRecorder(outputStream, {
       mimeType,
-      videoBitsPerSecond: VIDEO_BPS,
+      videoBitsPerSecond: profile.videoBitsPerSecond,
       audioBitsPerSecond: AUDIO_BPS,
     });
     session.recorder = recorder;
@@ -359,6 +416,11 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     drawTimer: null,
     cfg: null,
     layoutCache: new OverlayLayoutCache(),
+    overlayCanvas: null,
+    overlayCtx: null,
+    overlayBlocks: null,
+    overlayCfg: null,
+    overlayActive: false,
     chatActive: false,
     hls: null,
     irc: null,
@@ -414,8 +476,9 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
       hls.attachMedia(videoEl);
     });
 
-    if (hls.levels.length > 0) {
-      hls.currentLevel = hls.levels.length - 1;
+    const bestLevel = selectHlsLevelIndex(hls.levels, profile.maxHeight);
+    if (bestLevel >= 0) {
+      hls.currentLevel = bestLevel;
     }
 
     videoEl.muted = false; // rerouted through AudioContext below; never connected to speakers
@@ -428,6 +491,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     canvasEl.width = target.width;
     canvasEl.height = target.height;
     session.cfg = overlayConfigFor(canvasEl.width, canvasEl.height);
+    setupOverlayCanvas(session, canvasEl.width, canvasEl.height);
 
     const canvasStream = canvasEl.captureStream(session.fps);
     const tracks: MediaStreamTrack[] = [canvasStream.getVideoTracks()[0]];
@@ -441,7 +505,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
 
     const recorder = new MediaRecorder(outputStream, {
       mimeType,
-      videoBitsPerSecond: VIDEO_BPS,
+      videoBitsPerSecond: profile.videoBitsPerSecond,
       audioBitsPerSecond: AUDIO_BPS,
     });
     session.recorder = recorder;
