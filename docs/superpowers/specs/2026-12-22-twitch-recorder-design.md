@@ -208,15 +208,34 @@ interface ChatMessage {
   В режиме без вкладки: Twitch-бейджи (`GlobalBadges` + `ChatList_Badges`
   через GQL, картинки `image2x` → `static-cdn.jtvnw.net`), цвета ников из
   тега `color`; 7TV-косметика через `user-id` (v3 `users/twitch/<id>` →
-  v4 GraphQL `style`: `activePaint` — solid, linear/radial gradient, image,
-  `shadows`; `activeBadge` — 2x.webp). `SevenTvCosmeticsService` кэширует
-  ответы и ограничивает параллельность (4). Рендерер: единая ширина колонки
+  v4 GraphQL `style`: `activePaint` — solid, linear/radial gradient (включая
+  `repeating`), image, все `shadows`; `activeBadge`). В запросе картинок
+  запрашиваются `url frameCount mime scale`: маппер выбирает статичный
+  fallback (`*_static.webp`, для покраски 1x, для бейджа 2x) и анимированный
+  GIF-вариант (`*.gif`, `frameCount > 1`, 1x/2x). `SevenTvCosmeticsService`
+  кэширует ответы (по Twitch id и по логину) и ограничивает параллельность (4).
+  В режиме вкладки `parseChatLine` извлекает `data-a-user` (логин) →
+  `lookupByLogin` делает GQL `user(login) { id }` (Client-ID web-клиента) и
+  дальше резолвит 7TV-стиль; `CHAT_MESSAGE` в offscreen применяет paint/badge
+  к сообщению и инвалидирует раскладку. Рендерер: единая ширина колонки
   для всех видимых сообщений (выровненные края), промежутки между блоками,
-  скруглённый фон, бейджи 0.92×fontSize, градиентная/теневая заливка ника
-  только для токена автора. В режиме вкладки бейджи и emote-картинки (включая
-  вставленные 7TV/BTTV/FFZ-расширениями) берутся из DOM; 7TV-краски ников в
-  DOM-режиме не разбираются. Ограничения: BTTV/FFZ в IRC-режиме, zero-width
-  7TV-смайлы рисуются как обычные; 7TV-смайлы только по словам из IRC;
+  скруглённый фон, бейджи 0.92×fontSize, emote 1.04×fontSize. Для ника:
+  сначала рисуется каждый `shadow` (цвет, blur, offset — свечение/тень), затем
+  слои paint по порядку с учётом `opacity`; image-слои используют
+  `createPattern` (паттерн), gradient-слои — CanvasGradient (с развёрткой
+  repeating-стопов). `AnimatedImageCache` (`src/overlay/animatedImageCache.ts`)
+  + собственный GIF-декодер (`src/overlay/gif.ts`: LZW, прозрачность,
+  interlace, disposal 0–3) декодируют анимированные GIF в кадры
+  `ImageBitmap` (LRU-кэш до 32 записей, декодирование в очереди с yield между
+  кадрами, чтобы не блокировать 60-fps цикл). `drawTick`: если в видимых
+  блоках есть анимированный paint/badge (`overlayHasAnimatedAssets`),
+  кэш-слой оверлея перерисовывается раз в ~65 мс (~15 fps), иначе только при
+  изменении раскладки; композитинг основного кадра остаётся одним
+  `drawImage` на кадр. Пока GIF грузится/недоступен, рисуется статичный
+  fallback. В режиме вкладки бейджи и emote-картинки из DOM (включая
+  вставленные 7TV/BTTV/FFZ-расширениями) по-прежнему поддерживаются.
+  Ограничения: BTTV/FFZ в IRC-режиме, zero-width 7TV-смайлы рисуются как
+  обычные; 7TV-смайлы только по словам из IRC;
   панель чата фиксированного размера: ширина `maxWidth + 2*padding` (~35%
   кадра), высота `maxLines(10) * lineHeight + промежутки + отступы`;
   оформление: тёмная «стеклянная» панель с вертикальным градиентом

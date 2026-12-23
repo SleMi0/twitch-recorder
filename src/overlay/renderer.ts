@@ -1,10 +1,11 @@
-import type { PaintLayer } from '../shared/types';
+import type { PaintLayer, PaintStop } from '../shared/types';
 import type { OverlayConfig } from './config';
 import { overlayBlockGap, overlayFont, overlayInnerPad } from './config';
 import type { OverlayBlock, OverlayToken } from './layout';
 import { panelRect, type ChatPlacement } from './placement';
 
-export type EmoteLookup = (src: string) => ImageBitmap | null;
+export type OverlayImage = ImageBitmap | HTMLImageElement;
+export type EmoteLookup = (src: string) => OverlayImage | null;
 
 interface CachedWidth {
   fontSize: number;
@@ -42,6 +43,26 @@ function clamp01(v: number): number {
   return Math.min(1, Math.max(0, v));
 }
 
+function gradientStops(stops: PaintStop[], repeating: boolean): PaintStop[] {
+  const sorted = [...stops].sort((a, b) => a.at - b.at);
+  if (!repeating || sorted.length < 2) return sorted;
+  const first = sorted[0].at;
+  const last = sorted[sorted.length - 1].at;
+  const period = last - first;
+  if (!(period > 0)) return sorted;
+  const out: PaintStop[] = [];
+  const kStart = Math.floor((0 - first) / period);
+  const kEnd = Math.ceil((1 - first) / period);
+  for (let k = kStart; k <= kEnd; k++) {
+    for (const stop of sorted) {
+      const at = stop.at + k * period;
+      if (at >= -1e-9 && at <= 1 + 1e-9) out.push({ at: clamp01(at), color: stop.color });
+    }
+  }
+  out.sort((a, b) => a.at - b.at);
+  return out.length >= 2 ? out : sorted;
+}
+
 function layerFill(
   ctx: CanvasRenderingContext2D,
   layer: PaintLayer & { opacity?: number },
@@ -60,7 +81,7 @@ function layerFill(
     const cy = y + height / 2;
     const half = Math.max(1, (Math.abs(dx) * width + Math.abs(dy) * height) / 2);
     const grad = ctx.createLinearGradient(cx - dx * half, cy - dy * half, cx + dx * half, cy + dy * half);
-    for (const stop of [...layer.stops].sort((a, b) => a.at - b.at)) {
+    for (const stop of gradientStops(layer.stops, layer.repeating)) {
       grad.addColorStop(clamp01(stop.at), stop.color);
     }
     return grad;
@@ -70,20 +91,23 @@ function layerFill(
     const cy = y + height / 2;
     const radius = Math.max(1, Math.max(width, height) / 2);
     const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
-    for (const stop of [...layer.stops].sort((a, b) => a.at - b.at)) {
+    for (const stop of gradientStops(layer.stops, layer.repeating)) {
       grad.addColorStop(clamp01(stop.at), stop.color);
     }
     return grad;
   }
   if (layer.type === 'image') {
-    const url = layer.images[0];
-    const bitmap = url ? getEmote(url) : null;
-    if (!bitmap) return null;
-    try {
-      return ctx.createPattern(bitmap, 'repeat');
-    } catch {
-      return null;
+    const candidates = [...(layer.animated ? [layer.animated] : []), ...layer.images];
+    for (const url of candidates) {
+      const image = getEmote(url);
+      if (!image) continue;
+      try {
+        return ctx.createPattern(image, 'repeat');
+      } catch {
+        // try the next candidate
+      }
     }
+    return null;
   }
   return null;
 }
@@ -106,22 +130,47 @@ function fillTextWithPaint(
   }
   const width = tokenWidth(ctx, token, text, cfg.fontSize);
   const height = cfg.fontSize;
+  for (const shadow of paint.shadows ?? []) {
+    ctx.save();
+    ctx.globalAlpha = clamp01(blockOpacity);
+    ctx.fillStyle = shadow.color;
+    ctx.shadowColor = shadow.color;
+    ctx.shadowBlur = Math.max(0, shadow.blur * cfg.fontSize);
+    ctx.shadowOffsetX = shadow.offsetX * cfg.fontSize;
+    ctx.shadowOffsetY = shadow.offsetY * cfg.fontSize;
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  }
   for (const layer of paint.layers) {
     const fill = layerFill(ctx, layer, x, y, width, height, getEmote);
     if (!fill) continue;
     ctx.save();
     ctx.globalAlpha = clamp01(blockOpacity * (layer.opacity ?? 1));
     ctx.fillStyle = fill;
-    const shadow = paint.shadows[0];
-    if (shadow) {
-      ctx.shadowColor = shadow.color;
-      ctx.shadowBlur = Math.max(0, shadow.blur * cfg.fontSize);
-      ctx.shadowOffsetX = shadow.offsetX * cfg.fontSize;
-      ctx.shadowOffsetY = shadow.offsetY * cfg.fontSize;
-    }
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
     ctx.fillText(text, x, y);
     ctx.restore();
   }
+}
+
+export function overlayHasAnimatedAssets(blocks: OverlayBlock[]): boolean {
+  for (const block of blocks) {
+    for (const line of block.lines) {
+      for (const token of line.tokens) {
+        if (token.type === 'emote') {
+          if (token.animatedSrc) return true;
+        } else if (token.paint) {
+          for (const layer of token.paint.layers) {
+            if (layer.type === 'image' && layer.animated) return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function hasRoundRect(ctx: CanvasRenderingContext2D): boolean {
@@ -264,14 +313,16 @@ export function drawOverlay(
           ctx.shadowOffsetY = 0;
           tx += tokenWidth(ctx, token, token.text, cfg.fontSize);
         } else if (token.badge) {
-          const bitmap = getEmote(token.src);
+          const bitmap =
+            (token.animatedSrc ? getEmote(token.animatedSrc) : null) ?? getEmote(token.src);
           const size = Math.round(cfg.fontSize * 0.92);
           if (bitmap) {
             ctx.drawImage(bitmap, tx, ty + Math.round((cfg.fontSize - size) / 2), size, size);
           }
           tx += cfg.fontSize;
         } else {
-          const bitmap = getEmote(token.src);
+          const bitmap =
+            (token.animatedSrc ? getEmote(token.animatedSrc) : null) ?? getEmote(token.src);
           if (bitmap) {
             const size = Math.round(cfg.fontSize * 1.04);
             ctx.drawImage(bitmap, tx, ty + Math.round((cfg.fontSize - size) / 2), size, size);

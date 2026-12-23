@@ -1,12 +1,18 @@
 import { IrcChatClient } from '../chat/irc';
 import { fetch7tvEmotes } from '../chat/sevenTv';
 import { ChatSyncQueue, estimateChatDelaySeconds } from '../chat/syncQueue';
-import { SevenTvCosmeticsService } from '../chat/cosmetics';
+import { SevenTvCosmeticsService, type CosmeticStyle } from '../chat/cosmetics';
 import { fetchTwitchBadges, resolveBadge } from '../chat/twitchBadges';
 import { drawCompositedFrame } from '../recorder/compositor';
 import { overlayConfigFor, overlayFont, type OverlayConfig } from '../overlay/config';
+import { AnimatedImageCache } from '../overlay/animatedImageCache';
 import { EmoteCache } from '../overlay/emoteCache';
-import { drawOverlay } from '../overlay/renderer';
+import {
+  drawOverlay,
+  overlayHasAnimatedAssets,
+  type OverlayImage,
+} from '../overlay/renderer';
+import type { ChatMessage } from '../shared/types';
 import {
   computeCornerAnalysis,
   panelDimensions,
@@ -59,7 +65,18 @@ const context: CanvasRenderingContext2D = ctx;
 
 const emoteCache = new EmoteCache();
 const buffer = new ChatBuffer(CHAT_BUFFER_LIMIT);
-const cosmeticsService = new SevenTvCosmeticsService();
+const cosmeticsService = new SevenTvCosmeticsService((input, init) => fetch(input, init));
+const animatedImages = new AnimatedImageCache({
+  fetch: (input, init) => fetch(input, init),
+});
+const ANIMATION_FRAME_MS = 65;
+
+function lookupImage(src: string): OverlayImage | null {
+  // 7TV animated paints/badges are decoded frame-by-frame from GIF; all other
+  // images (emotes, static paints/badges) go through the bitmap cache.
+  if (/\.gif(?:[?#]|$)/i.test(src)) return animatedImages.get(src);
+  return emoteCache.get(src);
+}
 
 // Created lazily for tabless HLS mode: routes the hidden <video> audio into a
 // MediaStreamDestination only (never to ctx.destination), so it is recorded
@@ -98,6 +115,7 @@ interface Session {
   overlayBlocks: unknown;
   overlayCfg: OverlayConfig | null;
   overlayActive: boolean;
+  lastOverlayDrawAt: number;
   placement: ChatPlacement;
   placementMode: ChatPlacementMode;
   placementPicker: PlacementPicker;
@@ -249,6 +267,32 @@ function endHlsStream(session: Session): void {
   void finalizeSession(session, true);
 }
 
+function applyCosmeticStyle(
+  session: Session,
+  message: ChatMessage,
+  style: CosmeticStyle | null,
+): void {
+  if (!style) return;
+  if (style.badge) message.badges = [style.badge, ...(message.badges ?? [])];
+  if (style.paint) message.paint = style.paint;
+  if (current === session && session.phase === 'recording') {
+    session.layoutCache.invalidate();
+  }
+}
+
+function resolveSevenTvCosmetics(session: Session, message: ChatMessage): void {
+  if (session.phase !== 'recording') return;
+  if (message.userId) {
+    void cosmeticsService
+      .lookup(message.userId)
+      .then((style) => applyCosmeticStyle(session, message, style));
+  } else if (message.userLogin) {
+    void cosmeticsService
+      .lookupByLogin(message.userLogin)
+      .then((style) => applyCosmeticStyle(session, message, style));
+  }
+}
+
 function drawTick(session: Session): void {
   try {
     if (!session.cfg) return;
@@ -292,17 +336,19 @@ function drawTick(session: Session): void {
     const overlay = session.overlayCanvas;
     const overlayCtx = session.overlayCtx;
     if (overlay && overlayCtx) {
+      const animated = overlayHasAnimatedAssets(blocks);
       const needsRedraw =
         blocks !== session.overlayBlocks ||
         session.overlayActive !== session.chatActive ||
-        session.overlayCfg !== cfg;
+        session.overlayCfg !== cfg ||
+        (animated && now - session.lastOverlayDrawAt >= ANIMATION_FRAME_MS);
       if (needsRedraw) {
         overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
         drawOverlay(
           overlayCtx,
           cfg,
           blocks,
-          (src) => emoteCache.get(src),
+          (src) => lookupImage(src),
           overlay.width,
           overlay.height,
           session.chatActive,
@@ -311,6 +357,7 @@ function drawTick(session: Session): void {
         session.overlayBlocks = blocks;
         session.overlayActive = session.chatActive;
         session.overlayCfg = cfg;
+        session.lastOverlayDrawAt = now;
       }
     }
     drawCompositedFrame(
@@ -404,6 +451,7 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     overlayBlocks: null,
     overlayCfg: null,
     overlayActive: false,
+    lastOverlayDrawAt: 0,
     placement: placement.placement,
     placementMode: placement.mode,
     placementPicker: new PlacementPicker({ startedAt: Date.now() }),
@@ -541,6 +589,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     overlayBlocks: null,
     overlayCfg: null,
     overlayActive: false,
+    lastOverlayDrawAt: 0,
     placement: placement.placement,
     placementMode: placement.mode,
     placementPicker: new PlacementPicker({ startedAt: Date.now() }),
@@ -687,16 +736,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
           // message until the recorded video timeline reaches its live moment.
           const delay = estimateChatDelaySeconds(session.hls ?? {}, Date.now());
           session.pendingChat?.enqueue(message, videoEl.currentTime, delay);
-          if (message.userId) {
-            void cosmeticsService.lookup(message.userId).then((style) => {
-              if (!style) return;
-              if (style.badge) message.badges = [style.badge, ...(message.badges ?? [])];
-              if (style.paint) message.paint = style.paint;
-              if (current === session && session.phase === 'recording') {
-                session.layoutCache.invalidate();
-              }
-            });
-          }
+          resolveSevenTvCosmetics(session, message);
         }
       },
       undefined,
@@ -921,6 +961,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
         buffer.push(incoming.message);
         session.chatActive = true;
         session.layoutCache.invalidate();
+        resolveSevenTvCosmetics(session, incoming.message);
       }
       return;
     }

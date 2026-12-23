@@ -3,7 +3,7 @@ import type { OverlayConfig } from './config';
 
 export type OverlayToken =
   | { type: 'text'; text: string; color: string; paint?: NickPaint }
-  | { type: 'emote'; alt: string; src: string; badge?: boolean };
+  | { type: 'emote'; alt: string; src: string; badge?: boolean; animatedSrc?: string };
 
 export interface OverlayLine {
   tokens: OverlayToken[];
@@ -73,7 +73,16 @@ function wrapMessage(
   };
 
   for (const badge of msg.badges ?? []) {
-    pushAtom({ type: 'emote', alt: badge.alt, src: badge.url, badge: true }, cfg.fontSize);
+    pushAtom(
+      {
+        type: 'emote',
+        alt: badge.alt,
+        src: badge.url,
+        badge: true,
+        ...(badge.animatedUrl ? { animatedSrc: badge.animatedUrl } : {}),
+      },
+      cfg.fontSize,
+    );
   }
   const paint = msg.paint;
   pushAtom(

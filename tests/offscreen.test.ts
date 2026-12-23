@@ -164,6 +164,7 @@ interface Setup {
   audioContextCreated: () => number;
   ctxOptions: () => unknown;
   canvasCtx: any;
+  fillTextOps: Array<{ text: string; style: unknown }>;
 }
 
 async function setup(): Promise<Setup> {
@@ -172,6 +173,7 @@ async function setup(): Promise<Setup> {
   const canvasEl = document.getElementById('stage') as HTMLCanvasElement;
   const videoEl = document.getElementById('capture') as HTMLVideoElement;
 
+  const fillTextOps: Array<{ text: string; style: unknown }> = [];
   const ctx: any = {
     canvas: canvasEl,
     font: '',
@@ -196,7 +198,9 @@ async function setup(): Promise<Setup> {
     drawImage: vi.fn(),
     measureText: (text: string) => ({ width: text.length * 8 }),
     strokeText: vi.fn(),
-    fillText: vi.fn(),
+    fillText: vi.fn((...args: any[]) => {
+      fillTextOps.push({ text: String(args[0]), style: ctx.fillStyle });
+    }),
   };
   let capturedCtxOptions: unknown = null;
   (HTMLCanvasElement.prototype as any).getContext = () => ctx;
@@ -383,6 +387,7 @@ async function setup(): Promise<Setup> {
     audioContextCreated: () => audioContextCount,
     ctxOptions: () => capturedCtxOptions,
     canvasCtx: ctx,
+    fillTextOps,
   };
 }
 
@@ -596,6 +601,68 @@ describe('offscreen recorder lifecycle', () => {
     expect(h.sent.some((m) => m.type === 'REC_TRACK_ENDED')).toBe(true);
     expect(h.sent.some((m) => m.type === 'REC_ERROR')).toBe(false);
     expect(h.sent.find((m) => m.type === 'REC_SAVE_READY')).toMatchObject({ sessionId: 'h1', size: 3 });
+  });
+
+  it('applies 7TV paint to tab-mode chat messages via login lookup', async () => {
+    const h = await setup();
+    expect(await h.send(startMsg('s1'))).toEqual({ ok: true });
+    const urls: string[] = [];
+    (globalThis as any).fetch = async (input: any, init?: any) => {
+      const url = typeof input === 'string' ? input : String(input?.url ?? input);
+      urls.push(url);
+      if (url === 'https://gql.twitch.tv/gql') {
+        let body: any = {};
+        try {
+          body = JSON.parse(String(init?.body ?? '{}'));
+        } catch {
+          // ignore
+        }
+        if (String(body.query ?? '').includes('user(login')) {
+          return new Response(JSON.stringify({ data: { user: { id: '42' } } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ data: {} }), { status: 200 });
+      }
+      if (url === 'https://7tv.io/v3/users/twitch/42') {
+        return new Response(
+          JSON.stringify({ user: { id: '7u', style: { paint_id: 'p1', badge_id: 'b1' } } }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://7tv.io/v4/gql') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              users: {
+                user: {
+                  style: {
+                    activeBadge: {
+                      name: '7TV',
+                      images: [{ url: 'https://cdn.7tv.app/badge/b/2x_static.webp', frameCount: 1, mime: 'image/webp', scale: 2 }],
+                    },
+                    activePaint: {
+                      data: {
+                        shadows: [],
+                        layers: [{ opacity: 1, ty: { __typename: 'PaintLayerTypeSingleColor', color: { hex: '#ff00aa' } } }],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('no', { status: 404 });
+    };
+    await h.send({
+      target: 'offscreen',
+      type: 'CHAT_MESSAGE',
+      sessionId: 's1',
+      message: { ...chatMsg('s1', 'm1'), userLogin: 'Alice' },
+    });
+    await waitFor(() => h.fillTextOps.some((op) => op.text === 'Alice' && op.style === '#ff00aa'));
+    expect(urls).toContain('https://7tv.io/v3/users/twitch/42');
   });
 
   it('keeps a manually selected chat corner instead of auto-placing', async () => {

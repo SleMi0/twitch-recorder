@@ -32,5 +32,15 @@ export function parseChatLine(line: Element, id: string, ts: number): ChatMessag
     if (!url) continue;
     badges.push({ alt: img.getAttribute('alt') ?? '', url });
   }
-  return { id, ts, author, color, parts, ...(badges.length ? { badges } : {}) };
+  const rawLogin = line.getAttribute('data-a-user') ?? usernameEl.getAttribute('data-a-user') ?? '';
+  const userLogin = rawLogin.trim().toLowerCase() || undefined;
+  return {
+    id,
+    ts,
+    author,
+    color,
+    parts,
+    ...(badges.length ? { badges } : {}),
+    ...(userLogin ? { userLogin } : {}),
+  };
 }

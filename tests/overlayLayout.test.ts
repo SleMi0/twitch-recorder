@@ -73,6 +73,22 @@ describe('layoutOverlay', () => {
     expect(block.lines[0].tokens[3]).toEqual({ type: 'text', text: 'hi', color: '#ffffff' });
   });
 
+  it('carries an animated 7TV badge URL into the badge token', () => {
+    const m: ChatMessage = {
+      id: 'b2', ts: 1, author: 'a', color: '#fff',
+      badges: [{ alt: '7TV', url: 'https://cdn.7tv.app/badge/x/2x_static.webp', animatedUrl: 'https://cdn.7tv.app/badge/x/2x.gif' }],
+      parts: [{ type: 'text', text: 'hi' }],
+    };
+    const [block] = layoutOverlay([m], 1, cfg, measure);
+    expect(block.lines[0].tokens[0]).toEqual({
+      type: 'emote',
+      alt: '7TV',
+      src: 'https://cdn.7tv.app/badge/x/2x_static.webp',
+      badge: true,
+      animatedSrc: 'https://cdn.7tv.app/badge/x/2x.gif',
+    });
+  });
+
   it('gives all visible blocks the same fixed column width regardless of content', () => {
     const shortOnly = layoutOverlay([msg('short', 1000, 'x')], 1000, cfg, measure);
     const msgs = [msg('short', 1000, 'x'), msg('long', 1000, 'a much longer message')];

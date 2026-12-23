@@ -53,6 +53,20 @@ describe('parseChatLine', () => {
     ]);
   });
 
+  it('extracts the Twitch login from data-a-user for 7TV cosmetics', () => {
+    const html =
+      '<div class="chat-line__message" data-a-target="chat-line-message" data-a-user="Alice_01">' +
+      '<button data-a-target="chat-message-username">Alice</button>' +
+      '<span data-a-target="chat-line-message-body"><span class="text-fragment">hi</span></span></div>';
+    const el = new DOMParser().parseFromString(html, 'text/html').body.firstElementChild!;
+    expect(parseChatLine(el, 'm7', 7000)).toMatchObject({ author: 'Alice', userLogin: 'alice_01' });
+    const nested =
+      '<div class="chat-line__message"><span data-a-user="Bob_2" data-a-target="chat-message-username">Bob</span>' +
+      '<span class="chat-line__message-body"><span class="text-fragment">yo</span></span></div>';
+    const el2 = new DOMParser().parseFromString(nested, 'text/html').body.firstElementChild!;
+    expect(parseChatLine(el2, 'm8', 8000)?.userLogin).toBe('bob_2');
+  });
+
   it('parses mention fragments and real Twitch emote markup', () => {
     const html =
       '<div class="chat-line__message" data-a-target="chat-line-message">' +

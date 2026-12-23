@@ -80,6 +80,57 @@ describe('mapSevenTvStyle', () => {
     expect(style?.badge).toBeNull();
   });
 
+  it('selects static fallbacks and animated GIF variants plus all shadows', () => {
+    const style = mapSevenTvStyle({
+      activeBadge: {
+        name: 'Animated',
+        images: [
+          { url: 'https://cdn.7tv.app/badge/a/2x_static.webp', frameCount: 1, mime: 'image/webp', scale: 2 },
+          { url: 'https://cdn.7tv.app/badge/a/2x.webp', frameCount: 12, mime: 'image/webp', scale: 2 },
+          { url: 'https://cdn.7tv.app/badge/a/2x.gif', frameCount: 12, mime: 'image/gif', scale: 2 },
+        ],
+      },
+      activePaint: {
+        name: 'Doppler',
+        data: {
+          shadows: [
+            { color: { hex: '#39D21EFF' }, offsetX: 0, offsetY: 0, blur: 0.1 },
+            { color: { hex: '#005557FF' }, offsetX: 1, offsetY: 1, blur: 0.1 },
+          ],
+          layers: [
+            {
+              opacity: 1,
+              ty: {
+                __typename: 'PaintLayerTypeImage',
+                images: [
+                  { url: 'https://cdn.7tv.app/paint/p/1x_static.webp', frameCount: 1, mime: 'image/webp', scale: 1 },
+                  { url: 'https://cdn.7tv.app/paint/p/1x.webp', frameCount: 125, mime: 'image/webp', scale: 1 },
+                  { url: 'https://cdn.7tv.app/paint/p/1x.gif', frameCount: 125, mime: 'image/gif', scale: 1 },
+                  { url: 'https://cdn.7tv.app/paint/p/2x.gif', frameCount: 125, mime: 'image/gif', scale: 2 },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    });
+    expect(style?.badge).toEqual({
+      alt: 'Animated',
+      url: 'https://cdn.7tv.app/badge/a/2x_static.webp',
+      animatedUrl: 'https://cdn.7tv.app/badge/a/2x.gif',
+    });
+    expect(style?.paint?.shadows).toEqual([
+      { color: '#39D21EFF', offsetX: 0, offsetY: 0, blur: 0.1 },
+      { color: '#005557FF', offsetX: 1, offsetY: 1, blur: 0.1 },
+    ]);
+    expect(style?.paint?.layers[0]).toEqual({
+      type: 'image',
+      images: ['https://cdn.7tv.app/paint/p/1x_static.webp'],
+      animated: 'https://cdn.7tv.app/paint/p/1x.gif',
+      opacity: 1,
+    });
+  });
+
   it('returns null when there are no usable cosmetics', () => {
     expect(mapSevenTvStyle(null)).toBeNull();
     expect(mapSevenTvStyle({})).toBeNull();
@@ -118,6 +169,34 @@ describe('SevenTvCosmeticsService', () => {
     expect(b).toBe(a);
     await service.lookup('42');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('resolves Twitch login -> id via GQL and caches the login lookup', async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      calls.push(url);
+      if (url === 'https://gql.twitch.tv/gql') {
+        return new Response(JSON.stringify({ data: { user: { id: '42' } } }), { status: 200 });
+      }
+      if (url === 'https://7tv.io/v3/users/twitch/42') {
+        return new Response(JSON.stringify({ user: { id: '7tv-user', style: { paint_id: 'p1' } } }), { status: 200 });
+      }
+      if (url === 'https://7tv.io/v4/gql') {
+        return new Response(JSON.stringify(stylePayload), { status: 200 });
+      }
+      return new Response('no', { status: 404 });
+    });
+    const service = new SevenTvCosmeticsService(fetchMock as unknown as typeof fetch, 2);
+    const [a, b] = await Promise.all([service.lookupByLogin('Alice'), service.lookupByLogin('alice')]);
+    expect(a?.paint?.layers[0]).toMatchObject({ color: '#ff0000' });
+    expect(b).toBe(a);
+    await service.lookupByLogin('ALICE');
+    // one GQL login query, one 7TV v3 user query, one v4 style query; then cached
+    expect(calls.filter((u) => u === 'https://gql.twitch.tv/gql')).toHaveLength(1);
+    expect(calls.filter((u) => u === 'https://7tv.io/v3/users/twitch/42')).toHaveLength(1);
+    expect(calls.filter((u) => u === 'https://7tv.io/v4/gql')).toHaveLength(1);
+    // the numeric id style is shared with lookup()
+    expect(await service.lookup('42')).toBe(a);
   });
 
   it('skips GraphQL when the 7TV user has no cosmetics and caches failures', async () => {

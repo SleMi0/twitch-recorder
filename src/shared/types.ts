@@ -5,6 +5,8 @@ export type ChatPart =
 export interface ChatBadge {
   alt: string;
   url: string;
+  /** Animated GIF variant (decoded frame-by-frame for animated 7TV badges). */
+  animatedUrl?: string;
 }
 
 export interface PaintStop {
@@ -16,7 +18,7 @@ export type PaintLayer =
   | { type: 'solid'; color: string }
   | { type: 'linear-gradient'; angle: number; repeating: boolean; stops: PaintStop[] }
   | { type: 'radial-gradient'; shape: string; repeating: boolean; stops: PaintStop[] }
-  | { type: 'image'; images: string[]; opacity?: number };
+  | { type: 'image'; images: string[]; animated?: string; opacity?: number };
 
 export interface PaintShadow {
   color: string;
@@ -38,5 +40,8 @@ export interface ChatMessage {
   parts: ChatPart[];
   badges?: ChatBadge[];
   paint?: NickPaint | null;
+  /** Twitch numeric user id (IRC tags in tabless mode). */
   userId?: string;
+  /** Twitch login from the chat DOM (tab mode), used to resolve 7TV styles. */
+  userLogin?: string;
 }

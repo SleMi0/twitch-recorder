@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { OverlayConfig } from '../src/overlay/config';
 import type { OverlayBlock } from '../src/overlay/layout';
 import { panelDimensions } from '../src/overlay/placement';
-import { drawOverlay } from '../src/overlay/renderer';
+import { drawOverlay, overlayHasAnimatedAssets } from '../src/overlay/renderer';
 
 const cfg: OverlayConfig = {
   fontSize: 10, lineHeight: 14, maxWidth: 100, marginRight: 10, marginBottom: 10,
@@ -163,11 +163,113 @@ describe('drawOverlay', () => {
     expect(ctx.restore).toHaveBeenCalled();
     expect(ctx.drawImage).toHaveBeenCalledWith(bitmap, expect.any(Number), expect.any(Number), 9, 9);
     const fills = ops.filter((o) => o.op === 'fillText');
-    const author = fills.find((o) => o.args?.[0] === 'Alice');
-    expect(author?.style).toBe(gradients[2]);
+    const authorPaint = fills.find((o) => o.args?.[0] === 'Alice' && o.style === gradients[2]);
+    expect(authorPaint).toBeTruthy();
+    expect(fills.some((o) => o.args?.[0] === 'Alice' && o.style === '#0f0')).toBe(true);
     const colon = fills.find((o) => o.args?.[0] === ': ');
     expect(colon?.style).toBe('#9aa3b8');
     expect(fills.map((o) => o.args?.[0])).toContain('hi');
+  });
+
+  it('draws every 7TV paint shadow before the paint layers', () => {
+    const { ctx, ops } = fakeCtx();
+    const blocks: OverlayBlock[] = [{
+      id: 's1',
+      width: 200,
+      opacity: 1,
+      lines: [{
+        width: 100,
+        height: 14,
+        tokens: [{
+          type: 'text',
+          text: 'Alice',
+          color: '#fff',
+          paint: {
+            layers: [{ type: 'solid', color: '#112233' }],
+            shadows: [
+              { color: '#ff0000', offsetX: 0, offsetY: 0, blur: 0.1 },
+              { color: '#00ff00', offsetX: 1, offsetY: 1, blur: 0.2 },
+            ],
+          },
+        }],
+      }],
+    }];
+    drawOverlay(ctx as any, cfg, blocks, () => null, 400, 300);
+    const alice = ops.filter((o) => o.op === 'fillText' && o.args?.[0] === 'Alice');
+    expect(alice.map((o) => o.style)).toEqual(['#ff0000', '#00ff00', '#112233']);
+  });
+
+  it('prefers animated GIF image layers and badges, falling back to static images', () => {
+    const { ctx } = fakeCtx();
+    const staticBmp = { id: 'static' } as unknown as ImageBitmap;
+    const animBmp = { id: 'anim' } as unknown as ImageBitmap;
+    const blocks: OverlayBlock[] = [{
+      id: 'anim',
+      width: 200,
+      opacity: 1,
+      lines: [{
+        width: 150,
+        height: 14,
+        tokens: [
+          {
+            type: 'emote',
+            alt: 'B',
+            src: 'https://cdn/static.webp',
+            badge: true,
+            animatedSrc: 'https://cdn/anim.gif',
+          },
+          {
+            type: 'text',
+            text: 'Nick',
+            color: '#fff',
+            paint: {
+              layers: [{ type: 'image', images: ['https://cdn/static.webp'], animated: 'https://cdn/anim.gif', opacity: 1 }],
+              shadows: [],
+            },
+          },
+        ],
+      }],
+    }];
+    const lookup = (src: string) => (src.includes('anim.gif') ? animBmp : src.includes('static') ? staticBmp : null);
+    drawOverlay(ctx as any, cfg, blocks, lookup, 400, 300);
+    expect(ctx.drawImage).toHaveBeenCalledWith(animBmp, expect.any(Number), expect.any(Number), 9, 9);
+    expect(ctx.createPattern).toHaveBeenCalledWith(animBmp, 'repeat');
+
+    const fallback = fakeCtx();
+    drawOverlay(fallback.ctx as any, cfg, blocks, (src) => (src.includes('anim.gif') ? null : staticBmp), 400, 300);
+    expect(fallback.ctx.drawImage).toHaveBeenCalledWith(staticBmp, expect.any(Number), expect.any(Number), 9, 9);
+    expect(fallback.ctx.createPattern).toHaveBeenCalledWith(staticBmp, 'repeat');
+  });
+
+  it('detects blocks that contain animated 7TV paints or badges', () => {
+    const plain: OverlayBlock = {
+      id: 'p', width: 100, opacity: 1,
+      lines: [{ width: 50, height: 14, tokens: [{ type: 'text', text: 'x', color: '#fff' }] }],
+    };
+    expect(overlayHasAnimatedAssets([plain])).toBe(false);
+    const animatedBadge: OverlayBlock = {
+      id: 'b', width: 100, opacity: 1,
+      lines: [{
+        width: 50,
+        height: 14,
+        tokens: [{ type: 'emote', alt: 'B', src: 's.webp', badge: true, animatedSrc: 'a.gif' }],
+      }],
+    };
+    expect(overlayHasAnimatedAssets([animatedBadge])).toBe(true);
+    const animatedPaint: OverlayBlock = {
+      id: 'p', width: 100, opacity: 1,
+      lines: [{
+        width: 50,
+        height: 14,
+        tokens: [{
+          type: 'text',
+          text: 'x',
+          color: '#fff',
+          paint: { layers: [{ type: 'image', images: ['s.webp'], animated: 'a.gif', opacity: 1 }], shadows: [] },
+        }],
+      }],
+    };
+    expect(overlayHasAnimatedAssets([animatedPaint])).toBe(true);
   });
 
   it('caches token widths across frames for the same block objects', () => {

@@ -1,18 +1,27 @@
 import type { ChatBadge, NickPaint, PaintLayer, PaintShadow, PaintStop } from '../shared/types';
 
+const TWITCH_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
+
 const STYLE_QUERY =
-  'query($id: Id!) { users { user(id: $id) { style { activeBadge { name images { url } } activePaint { name data { ' +
+  'query($id: Id!) { users { user(id: $id) { style { activeBadge { name images { url frameCount mime scale } } activePaint { name data { ' +
   'shadows { color { hex } offsetX offsetY blur } ' +
   'layers { opacity ty { __typename ' +
   '... on PaintLayerTypeSingleColor { color { hex } } ' +
   '... on PaintLayerTypeLinearGradient { angle repeating stops { at color { hex } } } ' +
   '... on PaintLayerTypeRadialGradient { shape repeating stops { at color { hex } } } ' +
-  '... on PaintLayerTypeImage { images { url } } ' +
+  '... on PaintLayerTypeImage { images { url frameCount mime scale } } ' +
   '} } } } } } } }';
 
 export interface CosmeticStyle {
   paint: NickPaint | null;
   badge: ChatBadge | null;
+}
+
+interface RawImage {
+  url?: string;
+  frameCount?: number;
+  mime?: string;
+  scale?: number;
 }
 
 interface RawStop { at?: number; color?: { hex?: string } }
@@ -25,8 +34,89 @@ interface RawLayer {
     repeating?: boolean;
     shape?: string;
     stops?: RawStop[];
-    images?: Array<{ url?: string }>;
+    images?: RawImage[];
   };
+}
+
+function imageScale(img: RawImage): number | null {
+  if (typeof img.scale === 'number') return img.scale;
+  const match = img.url?.match(/\/(\d)x(?:_static)?\./i);
+  return match ? Number(match[1]) : null;
+}
+
+function imageFormat(img: RawImage): string {
+  const mime = img.mime?.toLowerCase() ?? '';
+  if (mime.includes('webp')) return 'webp';
+  if (mime.includes('png')) return 'png';
+  if (mime.includes('avif')) return 'avif';
+  if (mime.includes('gif')) return 'gif';
+  const url = img.url?.toLowerCase() ?? '';
+  if (url.includes('.webp')) return 'webp';
+  if (url.includes('.png')) return 'png';
+  if (url.includes('.avif')) return 'avif';
+  if (url.includes('.gif')) return 'gif';
+  return '';
+}
+
+function isStaticImage(img: RawImage): boolean {
+  if (img.url && /_static\./i.test(img.url)) return true;
+  return img.frameCount === 1;
+}
+
+function isAnimatedImage(img: RawImage): boolean {
+  return typeof img.frameCount === 'number' && img.frameCount > 1;
+}
+
+/** Picks the best static fallback (prefers *_static.webp at the requested scale). */
+function pickStaticImage(images: RawImage[], preferredScale: number): string | null {
+  const urls = images.filter((img): img is RawImage & { url: string } => !!img.url);
+  if (urls.length === 0) return null;
+  const score = (img: RawImage & { url: string }): number => {
+    let category = 0;
+    if (/_static\./i.test(img.url)) category = 4;
+    else if (img.frameCount === 1) category = 3;
+    else if (img.frameCount === undefined || !isAnimatedImage(img)) category = 2;
+    const format = imageFormat(img);
+    const formatScore = format === 'webp' ? 3 : format === 'png' ? 2 : format === 'avif' ? 1 : 0;
+    const scale = imageScale(img);
+    const scaleScore = scale === preferredScale ? 2 : scale === 1 ? 1 : 0;
+    return category * 100 + formatScore * 10 + scaleScore;
+  };
+  let best = urls[0];
+  let bestScore = score(best);
+  for (const img of urls.slice(1)) {
+    const s = score(img);
+    if (s > bestScore) {
+      best = img;
+      bestScore = s;
+    }
+  }
+  return best.url;
+}
+
+/** Picks an animated GIF variant (decoded by our own GIF decoder). */
+function pickAnimatedGif(images: RawImage[], preferredScale: number): string | null {
+  const candidates = images.filter(
+    (img): img is RawImage & { url: string } =>
+      !!img.url &&
+      imageFormat(img) === 'gif' &&
+      !/_static\./i.test(img.url) &&
+      (img.frameCount === undefined || img.frameCount > 1),
+  );
+  if (candidates.length === 0) return null;
+  let best = candidates[0];
+  let bestScore = -1;
+  for (const img of candidates) {
+    const scale = imageScale(img);
+    let score = 0;
+    if (scale === preferredScale) score += 2;
+    else if (scale === 1) score += 1;
+    if (score > bestScore) {
+      best = img;
+      bestScore = score;
+    }
+  }
+  return best.url;
 }
 
 function mapStops(stops: RawStop[] | undefined): PaintStop[] {
@@ -60,8 +150,16 @@ function mapLayer(raw: RawLayer): (PaintLayer & { opacity?: number }) | null {
         : null;
     }
     case 'PaintLayerTypeImage': {
-      const images = (ty.images ?? []).map((i) => i.url).filter((u): u is string => !!u);
-      return images.length ? { type: 'image', images, opacity } : null;
+      const images = ty.images ?? [];
+      const staticUrl = pickStaticImage(images, 1);
+      const animated = pickAnimatedGif(images, 1);
+      if (!staticUrl) return null;
+      return {
+        type: 'image',
+        images: [staticUrl],
+        ...(animated ? { animated } : {}),
+        opacity,
+      };
     }
     default:
       return null;
@@ -73,7 +171,7 @@ export function mapSevenTvStyle(style: unknown): CosmeticStyle | null {
   if (!style || typeof style !== 'object') return null;
   const s = style as {
     activePaint?: { data?: { layers?: RawLayer[]; shadows?: Array<{ color?: { hex?: string }; offsetX?: number; offsetY?: number; blur?: number }> } } | null;
-    activeBadge?: { name?: string; images?: Array<{ url?: string }> } | null;
+    activeBadge?: { name?: string; images?: RawImage[] } | null;
   };
 
   let paint: NickPaint | null = null;
@@ -96,14 +194,15 @@ export function mapSevenTvStyle(style: unknown): CosmeticStyle | null {
   }
 
   let badge: ChatBadge | null = null;
-  const images = (s.activeBadge?.images ?? []).map((i) => i.url).filter((u): u is string => !!u);
-  if (images.length > 0) {
-    const preferred =
-      images.find((u) => u.includes('/2x.webp')) ??
-      images.find((u) => u.includes('/2x.png')) ??
-      images.find((u) => u.includes('/3x.webp')) ??
-      images[0];
-    badge = { alt: s.activeBadge?.name ?? '7TV', url: preferred };
+  const badgeImages = s.activeBadge?.images ?? [];
+  const staticUrl = pickStaticImage(badgeImages, 2);
+  const animatedUrl = pickAnimatedGif(badgeImages, 2);
+  if (staticUrl) {
+    badge = {
+      alt: s.activeBadge?.name ?? '7TV',
+      url: staticUrl,
+      ...(animatedUrl ? { animatedUrl } : {}),
+    };
   }
 
   if (!paint && !badge) return null;
@@ -111,12 +210,15 @@ export function mapSevenTvStyle(style: unknown): CosmeticStyle | null {
 }
 
 /**
- * Resolves 7TV paint/badge cosmetics for IRC chatters by Twitch user id.
- * Results (including "no style" / failures) are cached and lookups are
- * concurrency-limited so busy chats do not flood 7TV.
+ * Resolves 7TV paint/badge cosmetics for chatters.
+ * - tabless mode passes the numeric Twitch user id (IRC tag);
+ * - tab mode passes the Twitch login from the DOM (data-a-user); the numeric
+ *   id is resolved once via Twitch GQL and cached.
+ * Results (including failures) are cached and lookups are concurrency-limited.
  */
 export class SevenTvCosmeticsService {
-  private readonly cache = new Map<string, Promise<CosmeticStyle | null>>();
+  private readonly styleCache = new Map<string, Promise<CosmeticStyle | null>>();
+  private readonly loginCache = new Map<string, Promise<CosmeticStyle | null>>();
   private active = 0;
   private readonly queue: Array<() => void> = [];
 
@@ -127,11 +229,28 @@ export class SevenTvCosmeticsService {
 
   lookup(twitchUserId: string): Promise<CosmeticStyle | null> {
     if (!twitchUserId) return Promise.resolve(null);
-    const hit = this.cache.get(twitchUserId);
+    const hit = this.styleCache.get(twitchUserId);
     if (hit) return hit;
-    const promise = this.withSlot(() => this.fetchStyle(twitchUserId))
-      .catch(() => null);
-    this.cache.set(twitchUserId, promise);
+    const promise = this.withSlot(() => this.fetchStyle(twitchUserId)).catch(() => null);
+    this.styleCache.set(twitchUserId, promise);
+    return promise;
+  }
+
+  lookupByLogin(login: string): Promise<CosmeticStyle | null> {
+    const key = login.trim().toLowerCase();
+    if (!key) return Promise.resolve(null);
+    const hit = this.loginCache.get(key);
+    if (hit) return hit;
+    const promise = this.withSlot(async () => {
+      const twitchUserId = await this.resolveTwitchId(key);
+      if (!twitchUserId) return null;
+      const existing = this.styleCache.get(twitchUserId);
+      if (existing) return existing;
+      const stylePromise = this.fetchStyle(twitchUserId).catch(() => null);
+      this.styleCache.set(twitchUserId, stylePromise);
+      return stylePromise;
+    }).catch(() => null);
+    this.loginCache.set(key, promise);
     return promise;
   }
 
@@ -148,6 +267,23 @@ export class SevenTvCosmeticsService {
       if (this.active < this.maxConcurrent) run();
       else this.queue.push(run);
     });
+  }
+
+  private async resolveTwitchId(login: string): Promise<string | null> {
+    const res = await this.fetchFn('https://gql.twitch.tv/gql', {
+      method: 'POST',
+      headers: {
+        'Client-ID': TWITCH_CLIENT_ID,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        query: 'query($login: String!) { user(login: $login) { id } }',
+        variables: { login },
+      }),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { data?: { user?: { id?: string } | null } };
+    return json?.data?.user?.id ?? null;
   }
 
   private async fetchStyle(twitchUserId: string): Promise<CosmeticStyle | null> {
