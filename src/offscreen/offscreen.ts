@@ -27,6 +27,7 @@ import {
 } from '../recorder/constants';
 import { pickMimeType } from '../recorder/mime';
 import { qualityProfile } from '../recorder/quality';
+import { HlsStreamEndTracker } from '../recorder/streamEnd';
 import { buildDownloadFilename } from '../shared/channel';
 import type {
   OffscreenIncoming,
@@ -113,6 +114,7 @@ interface Session {
   pendingFile: File | null;
   blobUrl: string | null;
   sourceEnded: boolean;
+  streamEnd: HlsStreamEndTracker | null;
 }
 
 let current: Session | null = null;
@@ -237,10 +239,25 @@ function analyzeOverlayPlacement(session: Session, now: number): void {
   }
 }
 
+function endHlsStream(session: Session): void {
+  if (session !== current || session.phase !== 'recording') return;
+  // ENDLIST / stalled live playlist / fatal HLS error while recording:
+  // stop and save what was recorded instead of discarding the file.
+  void finalizeSession(session, true);
+}
+
 function drawTick(session: Session): void {
   try {
     if (!session.cfg) return;
     const now = Date.now();
+    if (
+      session.mode === 'hls' &&
+      session.phase === 'recording' &&
+      session.streamEnd?.isStalled(now)
+    ) {
+      endHlsStream(session);
+      return;
+    }
     // Canvas resolution is fixed for the whole recording so the chat overlay
     // keeps exactly the same size even if the source video changes size.
     analyzeOverlayPlacement(session, now);
@@ -401,6 +418,7 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     pendingFile: null,
     blobUrl: null,
     sourceEnded: false,
+    streamEnd: null,
   };
   current = session;
 
@@ -535,6 +553,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     pendingFile: null,
     blobUrl: null,
     sourceEnded: false,
+    streamEnd: new HlsStreamEndTracker(Date.now()),
   };
   current = session;
 
@@ -570,11 +589,28 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
         clearTimeout(timer);
         resolve();
       });
+      hls.on(Hls.Events.LEVEL_LOADED, (_event, data) => {
+        if (session !== current || session.phase !== 'recording') return;
+        const details = data?.details;
+        if (!details || !session.streamEnd) return;
+        if (
+          session.streamEnd.onPlaylistLoaded(
+            { live: details.live, endSN: details.endSN },
+            Date.now(),
+          )
+        ) {
+          endHlsStream(session);
+        }
+      });
+      hls.on(Hls.Events.MEDIA_ENDED, () => {
+        // #EXT-X-ENDLIST reached and the buffered tail finished playing.
+        endHlsStream(session);
+      });
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
         const text = `HLS: ${data.type}${data.details ? ` (${data.details})` : ''}`;
         if (!settled) fail(new Error(text));
-        else void failSession(session, text);
+        else endHlsStream(session);
       });
       hls.loadSource(source.playlistUrl);
       hls.attachMedia(videoEl);

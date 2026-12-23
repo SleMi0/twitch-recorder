@@ -64,9 +64,13 @@ sidecar-файлы чата (JSONL/SRT/ASS), восстановление пос
    Каждый чанк — `ChunkStore.append` в один открытый на всю запись
    `FileSystemWritableFileStream` (см. «Хранение»); цикл отрисовки `setInterval` ~33 мс:
    кадр видео, затем оверлей чата (`layoutOverlay` + `drawOverlay`).
-4. Stop (кнопка или событие `ended` у видеодорожки): `recorder.stop()` →
+4. Stop (кнопка, событие `ended` у видеодорожки вкладки или окончание
+   HLS-стрима: `#EXT-X-ENDLIST`/`MEDIA_ENDED`, 60 с без новых сегментов в
+   live-плейлисте, фатальная ошибка HLS после старта записи): `recorder.stop()` →
    дождаться очереди записи чанков → `ChunkStore.finalize()` → blob URL →
-   `REC_SAVE_READY`.
+   `REC_SAVE_READY`. При окончании стрима/ошибке HLS запись сохраняется, а не
+   удаляется (раньше фатальная ошибка HLS вызывала `failSession` с удалением
+   частичного файла).
 5. Background: `chrome.downloads.download({ url: blobUrl, filename,
    conflictAction: 'uniquify', saveAs: false })`; по `complete` —
    `OFFSCREEN_SAVE_DONE` (offscreen удаляет файл OPFS и отзывает URL), закрыть
@@ -144,6 +148,19 @@ interface ChatMessage {
 
 ## Ключевые решения
 
+- **Автосохранение при завершении стрима (HLS):** `HlsStreamEndTracker`
+  (`src/recorder/streamEnd.ts`) следит за `Hls.Events.LEVEL_LOADED`: пока
+  `details.live !== false` и `details.endSN` растёт — стрим идёт; если `endSN`
+  не меняется 60 с (`HLS_STALL_TIMEOUT_MS`) — стрим считается остановленным
+  (Twitch не всегда добавляет `#EXT-X-ENDLIST`). При `live === false`
+  (`#EXT-X-ENDLIST`) даём доиграть буфер и финализируем по
+  `Hls.Events.MEDIA_ENDED`, с запасным таймаутом 30 с
+  (`HLS_ENDLIST_DRAIN_TIMEOUT_MS`). Периодическая проверка stall — в `drawTick`.
+  Фатальная ошибка HLS после старта записи (`phase === 'recording'`) также
+  вызывает `finalizeSession(session, true)`: запись останавливается, файл
+  сохраняется через обычный `REC_SAVE_READY`/`chrome.downloads`, background
+  переходит `recording → stopping → saving → saved`. Ошибки до старта записи
+  по-прежнему отклоняют запуск.
 - **Чат через DOM, не IRC.** Вжигание требует того же вида, что на экране
   (7TV/BTTV/FFZ, badges); IRC их не содержит. Селекторы изолированы в
   `src/chat/selectors.ts`; при изменении вёрстки Twitch правится один файл.

@@ -1,6 +1,47 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatMessage } from '../src/shared/types';
 
+const hlsMock = vi.hoisted(() => ({
+  instances: [] as any[],
+  events: {
+    ERROR: 'hlsError',
+    MANIFEST_PARSED: 'hlsManifestParsed',
+    LEVEL_LOADED: 'hlsLevelLoaded',
+    MEDIA_ENDED: 'hlsMediaEnded',
+  },
+}));
+
+vi.mock('hls.js', () => {
+  class FakeHls {
+    static Events = hlsMock.events;
+    handlers = new Map<string, Array<(...args: any[]) => void>>();
+    levels = [{ height: 1080, width: 1920, frameRate: 60, bitrate: 6_000_000 }];
+    currentLevel = -1;
+    destroyed = false;
+    url = '';
+    constructor(public config: any) {
+      hlsMock.instances.push(this);
+    }
+    on(event: string, cb: (...args: any[]) => void): void {
+      const list = this.handlers.get(event) ?? [];
+      list.push(cb);
+      this.handlers.set(event, list);
+    }
+    emit(event: string, data: any): void {
+      for (const cb of [...(this.handlers.get(event) ?? [])]) cb(event, data);
+    }
+    loadSource(url: string): void {
+      this.url = url;
+      queueMicrotask(() => this.emit(FakeHls.Events.MANIFEST_PARSED, {}));
+    }
+    attachMedia(): void {}
+    destroy(): void {
+      this.destroyed = true;
+    }
+  }
+  return { default: FakeHls };
+});
+
 type Listener = (msg: any, sender: any, sendResponse: (v: any) => void) => any;
 
 class FakeTrack extends EventTarget {
@@ -123,6 +164,7 @@ interface Setup {
 }
 
 async function setup(): Promise<Setup> {
+  hlsMock.instances.length = 0;
   document.body.innerHTML = '<canvas id="stage"></canvas><video id="capture" muted></video>';
   const canvasEl = document.getElementById('stage') as HTMLCanvasElement;
   const videoEl = document.getElementById('capture') as HTMLVideoElement;
@@ -197,12 +239,47 @@ async function setup(): Promise<Setup> {
       audioContextCount++;
     }
     createMediaStreamSource() {
-      return { connect() {} };
+      return { connect() {}, disconnect() {} };
+    }
+    createMediaElementSource() {
+      return { connect() {}, disconnect() {} };
+    }
+    createMediaStreamDestination() {
+      return { stream: new FakeStream([new FakeTrack('audio')]) };
     }
     async close() {}
     async resume() {}
   }
   (globalThis as any).AudioContext = FakeAudioContext;
+
+  (globalThis as any).fetch = async (input: any, init?: any) => {
+    const url = typeof input === 'string' ? input : String(input?.url ?? input);
+    if (url.startsWith('https://gql.twitch.tv/gql')) {
+      let operationName = '';
+      try {
+        operationName = JSON.parse(String(init?.body)).operationName;
+      } catch {
+        // ignore
+      }
+      if (operationName === 'PlaybackAccessToken') {
+        return new Response(
+          JSON.stringify({
+            data: { streamPlaybackAccessToken: { signature: 'sig', value: '{"channel":"caedrel"}' } },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ data: {} }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  (globalThis as any).WebSocket = class FakeWebSocket {
+    onopen: (() => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    send(): void {}
+    close(): void {}
+  };
 
   let startError: Error | null = null;
   const recorders: any[] = [];
@@ -301,6 +378,14 @@ const startMsg = (sessionId: string) => ({
   sessionId,
   streamId: 'stream-1',
   tabId: 7,
+  channel: 'caedrel',
+  startedAt: new Date(2026, 11, 22, 12, 0, 0).getTime(),
+});
+
+const startHlsMsg = (sessionId: string) => ({
+  target: 'offscreen',
+  type: 'OFFSCREEN_START_HLS',
+  sessionId,
   channel: 'caedrel',
   startedAt: new Date(2026, 11, 22, 12, 0, 0).getTime(),
 });
@@ -433,6 +518,69 @@ describe('offscreen recorder lifecycle', () => {
     await waitFor(() => h.sent.some((m) => m.type === 'REC_SAVE_READY'));
     expect(h.sent.find((m) => m.type === 'REC_SAVE_READY')).toMatchObject({ size: 3 });
     expect(h.audioContextCreated()).toBe(0);
+  });
+
+  it('auto-finalizes and saves the recording when the HLS stream ends', async () => {
+    const h = await setup();
+    expect(await h.send(startHlsMsg('h1'))).toEqual({ ok: true });
+    const hls = hlsMock.instances.at(-1)!;
+    expect(hls.currentLevel).toBe(0);
+    h.recorders[0].emitData('abc');
+    await microtasks();
+
+    // ENDLIST: let the remaining buffered segments play out first.
+    hls.emit(hlsMock.events.LEVEL_LOADED, { details: { live: false, endSN: 10 } });
+    await microtasks();
+    expect(h.sent.some((m) => m.type === 'REC_TRACK_ENDED' || m.type === 'REC_SAVE_READY')).toBe(false);
+
+    hls.emit(hlsMock.events.MEDIA_ENDED, { stalled: false });
+    await waitFor(() => h.sent.some((m) => m.type === 'REC_SAVE_READY'));
+    expect(h.sent.some((m) => m.type === 'REC_TRACK_ENDED')).toBe(true);
+    expect(h.sent.some((m) => m.type === 'REC_ERROR')).toBe(false);
+    expect(h.sent.find((m) => m.type === 'REC_SAVE_READY')).toMatchObject({
+      sessionId: 'h1',
+      filename: 'twitch/caedrel-20261222-120000.webm',
+      size: 3,
+    });
+    expect(h.recorders[0].state).toBe('inactive');
+    expect(hls.destroyed).toBe(true);
+    expect(await h.send({ target: 'offscreen', type: 'OFFSCREEN_SAVE_DONE' })).toEqual({ ok: true });
+    expect(h.storage.files.size).toBe(0);
+  });
+
+  it('auto-saves the recording on a fatal HLS error after recording started', async () => {
+    const h = await setup();
+    expect(await h.send(startHlsMsg('h1'))).toEqual({ ok: true });
+    const hls = hlsMock.instances.at(-1)!;
+    h.recorders[0].emitData('abc');
+    await microtasks();
+    hls.emit(hlsMock.events.ERROR, { fatal: true, type: 'networkError', details: 'levelLoadError' });
+    await waitFor(() => h.sent.some((m) => m.type === 'REC_SAVE_READY'));
+    expect(h.sent.some((m) => m.type === 'REC_ERROR')).toBe(false);
+    expect(h.sent.some((m) => m.type === 'REC_TRACK_ENDED')).toBe(true);
+    expect(h.sent.find((m) => m.type === 'REC_SAVE_READY')).toMatchObject({ sessionId: 'h1', size: 3 });
+    expect(h.storage.files.size).toBe(1);
+  });
+
+  it('auto-finalizes when the live HLS playlist stops advancing for 60s', async () => {
+    const h = await setup();
+    const realNow = Date.now.bind(Date);
+    expect(await h.send(startHlsMsg('h1'))).toEqual({ ok: true });
+    const hls = hlsMock.instances.at(-1)!;
+    hls.emit(hlsMock.events.LEVEL_LOADED, { details: { live: true, endSN: 5 } });
+    h.recorders[0].emitData('abc');
+    await microtasks();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(h.sent.some((m) => m.type === 'REC_SAVE_READY')).toBe(false);
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 61_000);
+    try {
+      await waitFor(() => h.sent.some((m) => m.type === 'REC_SAVE_READY'));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(h.sent.some((m) => m.type === 'REC_TRACK_ENDED')).toBe(true);
+    expect(h.sent.some((m) => m.type === 'REC_ERROR')).toBe(false);
+    expect(h.sent.find((m) => m.type === 'REC_SAVE_READY')).toMatchObject({ sessionId: 'h1', size: 3 });
   });
 
   it('removes the OPFS file on SAVE_DONE', async () => {
