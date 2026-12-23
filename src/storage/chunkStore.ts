@@ -13,6 +13,7 @@ async function defaultRecordingsDir(): Promise<FileSystemDirectoryHandle> {
 export class ChunkStore {
   private readonly dirProvider: DirProvider;
   private handle: FileSystemFileHandle | null = null;
+  private writable: FileSystemWritableFileStream | null = null;
   private name = '';
   private offset = 0;
 
@@ -23,38 +24,56 @@ export class ChunkStore {
   async open(sessionId: string): Promise<void> {
     const dir = await this.dirProvider();
     this.name = `${sessionId}.webm`;
-    this.handle = await dir.getFileHandle(this.name, { create: true });
+    const handle = await dir.getFileHandle(this.name, { create: true });
+    try {
+      // Keep ONE writable open for the whole recording. Every
+      // createWritable({ keepExistingData: true }) call copies the entire
+      // existing file into a .crswap file before writing; opening/closing per
+      // chunk is O(file size) per append, so multi-GB recordings copy
+      // gigabytes every 2s, fall behind and can fill the disk. A single open
+      // writable appends in O(chunk size) and swaps the file on close.
+      this.writable = await handle.createWritable({ keepExistingData: false });
+    } catch (err) {
+      await dir.removeEntry(this.name).catch(() => {});
+      this.name = '';
+      throw err;
+    }
+    this.handle = handle;
     this.offset = 0;
   }
 
   async append(chunk: Blob): Promise<void> {
-    if (!this.handle) throw new Error('ChunkStore is not open');
-    const writable = await this.handle.createWritable({ keepExistingData: true });
+    const writable = this.writable;
+    if (!writable) throw new Error('ChunkStore is not open');
+    await writable.write(chunk);
+    this.offset += chunk.size;
+  }
+
+  async finalize(): Promise<File> {
+    const handle = this.handle;
+    const writable = this.writable;
+    if (!handle || !writable) throw new Error('ChunkStore is not open');
+    this.handle = null;
+    this.writable = null;
     try {
-      await writable.seek(this.offset);
-      await writable.write(chunk);
       await writable.close();
     } catch (err) {
       await writable.abort().catch(() => {});
       throw err;
     }
-    this.offset += chunk.size;
-  }
-
-  async finalize(): Promise<File> {
-    if (!this.handle) throw new Error('ChunkStore is not open');
-    const handle = this.handle;
-    this.handle = null;
     return handle.getFile();
   }
 
   async delete(): Promise<void> {
     if (!this.name) throw new Error('ChunkStore is not open');
+    const writable = this.writable;
+    this.writable = null;
     const dir = await this.dirProvider();
     const name = this.name;
     this.handle = null;
     this.name = '';
     this.offset = 0;
+    if (writable) await writable.abort().catch(() => {});
     await dir.removeEntry(name);
   }
 

@@ -61,7 +61,8 @@ sidecar-файлы чата (JSONL/SRT/ASS), восстановление пос
 3. Offscreen: `getUserMedia` с `chromeMediaSource: "tab"` (звук пользователю не
    возвращается — вкладка заглушена), `video.play()`, canvas размером с видео,
    `captureStream(30)` + аудиодорожка → `MediaRecorder` (timeslice 2000 мс).
-   Каждый чанк — `ChunkStore.append`. Цикл отрисовки `setInterval` ~33 мс:
+   Каждый чанк — `ChunkStore.append` в один открытый на всю запись
+   `FileSystemWritableFileStream` (см. «Хранение»); цикл отрисовки `setInterval` ~33 мс:
    кадр видео, затем оверлей чата (`layoutOverlay` + `drawOverlay`).
 4. Stop (кнопка или событие `ended` у видеодорожки): `recorder.stop()` →
    дождаться очереди записи чанков → `ChunkStore.finalize()` → blob URL →
@@ -127,8 +128,17 @@ interface ChatMessage {
 - Состояние сессии: `SessionState` (`status`: `idle | starting | recording |
   stopping | saving | saved | save_failed`) хранится в `chrome.storage.session`
   вместе с `downloadId`; переживает перезапуск service worker, но не браузера.
-- Чанки записи: OPFS `recordings/<sessionId>.webm` (дозапись по смещению
-  `offset` через `createWritable({ keepExistingData: true })` + `seek`).
+- Чанки записи: OPFS `recordings/<sessionId>.webm` — **один**
+  `FileSystemWritableFileStream` (`createWritable({ keepExistingData: false })`),
+  открытый на всю запись; `append(chunk)` пишет чанк подряд (O(размер чанка)),
+  `finalize()` закрывает поток (атомарная замена `.crswap` → `.webm`) и
+  возвращает `File`. Нельзя открывать/закрывать `createWritable` на каждый
+  чанк: каждый такой вызов копирует весь существующий файл в `.crswap`, из-за
+  чего дозапись становится O(размер файла) и длинные записи (гигабайты)
+  отстают, занимают диск вдвое больше и не успевают сохраниться
+  (подтверждено замером: 16×8 МБ — 606 мс на чанк при переоткрытии против
+  ~20 мс при одном открытом потоке). При ошибке/отмене записи поток
+  прерывается (`abort()`), файл удаляется.
 - Готовый файл: `Downloads/twitch/<channel>-<YYYYMMDD-HHmmss>.webm` (локальное
   время старта).
 
