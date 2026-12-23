@@ -1,4 +1,4 @@
-export const IDLE_HIDE_MS = 7000;
+export const IDLE_HIDE_MS = 5000;
 
 export interface PlayerIdleState {
   playing: boolean;

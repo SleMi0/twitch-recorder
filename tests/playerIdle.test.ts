@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { IDLE_HIDE_MS, shouldAutoHidePlayerUi } from '../src/player/idle';
 
 describe('player idle hiding', () => {
-  it('hides the player interface after 7 seconds of inactivity', () => {
-    expect(IDLE_HIDE_MS).toBe(7000);
+  it('hides the player interface after 5 seconds of inactivity', () => {
+    expect(IDLE_HIDE_MS).toBe(5000);
   });
 
   it('auto-hides only while playing a non-empty player', () => {
