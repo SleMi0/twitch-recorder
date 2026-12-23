@@ -87,9 +87,9 @@ describe('drawOverlay', () => {
     expect(gradients).toHaveLength(2);
     expect(gradients[0].args).toEqual([expectedX, expectedY, expectedX, expectedY + height]);
     expect(gradients[0].stops.map((s) => s[1])).toEqual([
-      'rgba(16, 15, 28, 0.75)',
-      'rgba(10, 10, 18, 0.85)',
-      'rgba(6, 7, 13, 0.92)',
+      'rgba(16, 15, 28, 0.30)',
+      'rgba(10, 10, 18, 0.43)',
+      'rgba(6, 7, 13, 0.52)',
     ]);
     expect(ops.find((o) => o.op === 'fill')?.style).toBe(gradients[0]);
     expect(ops.find((o) => o.op === 'stroke')).toMatchObject({

@@ -17,9 +17,9 @@ interface CachedWidth {
 // was unnecessary canvas work.
 const tokenWidths = new WeakMap<OverlayToken, CachedWidth>();
 
-const PANEL_TOP = 'rgba(16, 15, 28, 0.75)';
-const PANEL_MID = 'rgba(10, 10, 18, 0.85)';
-const PANEL_BOTTOM = 'rgba(6, 7, 13, 0.92)';
+const PANEL_TOP = 'rgba(16, 15, 28, 0.30)';
+const PANEL_MID = 'rgba(10, 10, 18, 0.43)';
+const PANEL_BOTTOM = 'rgba(6, 7, 13, 0.52)';
 const PANEL_BORDER = 'rgba(255, 255, 255, 0.12)';
 const ACCENT_START = 'rgba(145, 70, 255, 0.95)';
 const ACCENT_MID = 'rgba(255, 92, 154, 0.55)';
