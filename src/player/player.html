@@ -86,7 +86,15 @@
             <div class="controls" id="controls">
               <div class="timeline-row">
                 <span class="time" id="time-current">0:00</span>
-                <input class="seek" id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Позиция воспроизведения" />
+                <div class="seek-wrap" id="seek-wrap">
+                  <input class="seek" id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Позиция воспроизведения" />
+                  <div class="seek-preview" id="seek-preview" aria-hidden="true">
+                    <div class="preview-frame">
+                      <video class="preview-video" id="preview-video" muted playsinline preload="auto"></video>
+                      <span class="preview-time" id="preview-time">0:00</span>
+                    </div>
+                  </div>
+                </div>
                 <span class="time" id="time-duration">--:--</span>
               </div>
               <div class="control-row">

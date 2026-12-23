@@ -1,6 +1,7 @@
 import { formatBytes, formatTime } from './format';
 import { IDLE_HIDE_MS, shouldAutoHidePlayerUi } from './idle';
 import { Playlist, isSupportedVideoFile, type PlaylistEntry } from './playlist';
+import { clampPreviewTime, computePreviewPlacement } from './preview';
 import { shortcutAction } from './shortcuts';
 import { remuxWebm } from './webmRemux';
 
@@ -28,7 +29,11 @@ const nowName = mustGet<HTMLSpanElement>('now-name');
 const chipSize = mustGet<HTMLSpanElement>('chip-size');
 const chipResolution = mustGet<HTMLSpanElement>('chip-resolution');
 
+const seekWrap = mustGet<HTMLDivElement>('seek-wrap');
 const seekEl = mustGet<HTMLInputElement>('seek');
+const previewEl = mustGet<HTMLDivElement>('seek-preview');
+const previewVideo = mustGet<HTMLVideoElement>('preview-video');
+const previewTime = mustGet<HTMLSpanElement>('preview-time');
 const timeCurrent = mustGet<HTMLSpanElement>('time-current');
 const timeDuration = mustGet<HTMLSpanElement>('time-duration');
 const btnPlay = mustGet<HTMLButtonElement>('btn-play');
@@ -61,6 +66,7 @@ interface FilePickerWindow extends Window {
   }) => Promise<Array<{ getFile: () => Promise<File> }>>;
 }
 
+const PREVIEW_TOOLTIP_WIDTH = 176;
 const playlist = new Playlist();
 const states = new Map<string, RuntimeState>();
 let playToken = 0;
@@ -68,6 +74,9 @@ let draggingSeek = false;
 let hideTimer: number | null = null;
 let toastTimer: number | null = null;
 let lastVolume = 1;
+let previewSourceUrl: string | null = null;
+let previewTargetTime: number | null = null;
+let previewSeekBusy = false;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -268,6 +277,12 @@ async function playEntry(entry: PlaylistEntry): Promise<void> {
     });
     if (token !== playToken) return;
     renderPlaylist();
+    if (previewSourceUrl !== prepared.url) {
+      previewSourceUrl = prepared.url;
+      previewTargetTime = null;
+      previewVideo.src = prepared.url;
+      previewVideo.load();
+    }
     setLoading('Открытие…');
     video.src = prepared.url;
     video.load();
@@ -314,6 +329,11 @@ function removeEntry(id: string): void {
 
 function resetEmpty(): void {
   playToken++;
+  hideSeekPreview();
+  previewSourceUrl = null;
+  previewTargetTime = null;
+  previewVideo.removeAttribute('src');
+  previewVideo.load();
   video.pause();
   video.removeAttribute('src');
   video.load();
@@ -490,6 +510,92 @@ function showControls(): void {
   scheduleHide();
 }
 
+function hideSeekPreview(): void {
+  previewEl.classList.remove('is-visible');
+  previewEl.setAttribute('aria-hidden', 'true');
+}
+
+/**
+ * Coalesces rapid hover moves into one preview seek at a time: while the
+ * hidden preview <video> is seeking to an older timestamp, only the latest
+ * requested time is kept and applied after the current seek completes.
+ */
+async function pumpPreviewSeek(): Promise<void> {
+  if (previewSeekBusy) return;
+  previewSeekBusy = true;
+  try {
+    while (previewTargetTime !== null) {
+      const target = previewTargetTime;
+      previewTargetTime = null;
+      if (!previewVideo.getAttribute('src')) break;
+      if (previewVideo.readyState < 1) {
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            previewVideo.removeEventListener('loadedmetadata', done);
+            previewVideo.removeEventListener('error', done);
+            window.clearTimeout(timer);
+            resolve();
+          };
+          const timer = window.setTimeout(done, 1500);
+          previewVideo.addEventListener('loadedmetadata', done);
+          previewVideo.addEventListener('error', done);
+        });
+      }
+      if (previewVideo.readyState < 1) break;
+      if (Math.abs(previewVideo.currentTime - target) < 0.01 && previewVideo.readyState >= 2) continue;
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          previewVideo.removeEventListener('seeked', done);
+          previewVideo.removeEventListener('error', done);
+          window.clearTimeout(timer);
+          resolve();
+        };
+        const timer = window.setTimeout(done, 1200);
+        previewVideo.addEventListener('seeked', done);
+        previewVideo.addEventListener('error', done);
+        try {
+          previewVideo.currentTime = target;
+        } catch {
+          done();
+        }
+      });
+    }
+  } finally {
+    previewSeekBusy = false;
+  }
+}
+
+function showSeekPreview(clientX: number): void {
+  if (!playlist.active) return;
+  const duration = currentDuration();
+  if (!Number.isFinite(duration) || duration <= 0) {
+    hideSeekPreview();
+    return;
+  }
+  const rect = seekWrap.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  const placement = computePreviewPlacement({
+    clientX,
+    barLeft: rect.left,
+    barWidth: rect.width,
+    tooltipWidth: PREVIEW_TOOLTIP_WIDTH,
+    duration,
+  });
+  previewEl.style.left = `${placement.x}px`;
+  previewTime.textContent = formatTime(placement.time);
+  previewEl.setAttribute('aria-hidden', 'false');
+  previewEl.classList.add('is-visible');
+  const target = Math.min(placement.time, Math.max(0, duration - 0.05));
+  previewTargetTime = clampPreviewTime(target, duration);
+  void pumpPreviewSeek();
+}
+
 // Playback events
 video.addEventListener('loadedmetadata', () => {
   setLoading(null);
@@ -585,6 +691,13 @@ speedEl.addEventListener('change', () => {
   const rate = Number(speedEl.value);
   if (Number.isFinite(rate) && rate > 0) video.playbackRate = rate;
 });
+
+// Seek bar hover preview (YouTube-style thumbnail)
+seekWrap.addEventListener('pointerenter', (event) => showSeekPreview(event.clientX));
+seekWrap.addEventListener('pointermove', (event) => showSeekPreview(event.clientX));
+seekWrap.addEventListener('pointerleave', hideSeekPreview);
+seekWrap.addEventListener('pointercancel', hideSeekPreview);
+previewVideo.addEventListener('error', hideSeekPreview);
 
 // UI auto-hide: any pointer/keyboard activity brings the whole player chrome back.
 window.addEventListener('pointermove', () => {
@@ -684,6 +797,7 @@ window.addEventListener('beforeunload', () => {
 // Initial state
 video.volume = 1;
 video.muted = false;
+previewVideo.muted = true;
 updateVolumeUi();
 renderPlaylist();
 resetEmpty();

@@ -175,7 +175,13 @@ interface ChatMessage {
 - **Управление:** кастомные контролы (`#seek` range 0..1000 с CSS
   `--played/--buffered`, `#volume`, `#speed`, play/pause, ±5 с, prev/next,
   PiP, fullscreen на `#video-shell`), клик по видео/центр-кнопке —
-  play/pause, двойной клик — fullscreen; авто-скрытие всего интерфейса через
+  play/pause, двойной клик — fullscreen; превью при наведении/перетаскивании
+  по таймлайну (`src/player/preview.ts`, `computePreviewPlacement`): над
+  полоской показывается тултип 176×99 с отдельным скрытым `<video>` на том же
+  remux-URL (muted, paused), временем `formatTime` и позицией, зажатой внутри
+  полосы; быстрые движения мыши коалесцируются — seek к последней цели
+  выполняется после завершения текущего (`pumpPreviewSeek`), превью не влияет
+  на воспроизведение основного видео; авто-скрытие всего интерфейса через
   7 с бездействия при воспроизведении (`IDLE_HIDE_MS = 7000`,
   `src/player/idle.ts`): `body.ui-idle` плавно скрывает шапку, плейлист,
   футер и контролы (CSS transitions max-height/grid-template-columns/opacity,
