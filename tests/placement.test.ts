@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { OverlayConfig } from '../src/overlay/config';
 import {
   computeCornerAnalysis,
+  isChatPlacementMode,
   panelDimensions,
   panelRect,
   PlacementPicker,
+  resolveInitialPlacement,
   updateMotionMap,
   type ChatPlacement,
   type CornerAnalysis,
@@ -66,6 +68,32 @@ describe('updateMotionMap', () => {
   });
 });
 
+describe('resolveInitialPlacement', () => {
+  it('defaults to auto with a top-right starting corner', () => {
+    expect(resolveInitialPlacement(undefined)).toEqual({ mode: 'auto', placement: 'top-right' });
+    expect(resolveInitialPlacement('auto')).toEqual({ mode: 'auto', placement: 'top-right' });
+  });
+
+  it('honours a manually selected corner', () => {
+    expect(resolveInitialPlacement('bottom-left')).toEqual({ mode: 'bottom-left', placement: 'bottom-left' });
+    expect(resolveInitialPlacement('top-left')).toEqual({ mode: 'top-left', placement: 'top-left' });
+  });
+
+  it('falls back to auto for unknown values', () => {
+    expect(resolveInitialPlacement('center' as never)).toEqual({ mode: 'auto', placement: 'top-right' });
+  });
+
+  it('validates stored placement modes', () => {
+    expect(isChatPlacementMode('auto')).toBe(true);
+    expect(isChatPlacementMode('top-right')).toBe(true);
+    expect(isChatPlacementMode('bottom-left')).toBe(true);
+    expect(isChatPlacementMode('bottom-right')).toBe(true);
+    expect(isChatPlacementMode('top-left')).toBe(true);
+    expect(isChatPlacementMode('center')).toBe(false);
+    expect(isChatPlacementMode(undefined)).toBe(false);
+  });
+});
+
 describe('computeCornerAnalysis', () => {
   it('avoids a busy patterned corner and flags a persistently moving corner as webcam', () => {
     const f = frame(40, 30, 50);
@@ -101,11 +129,69 @@ describe('computeCornerAnalysis', () => {
     expect(res.webcam['bottom-left']).toBe(false);
     expect(res.scores['bottom-right']).toBeGreaterThan(res.scores['bottom-left']);
   });
+
+  it('flags even a quietly moving bottom corner (webcam prior) when the top corners move much more', () => {
+    const f = frame(40, 30, 50);
+    const motion = new Float32Array(40 * 30);
+    // top corners are a busy movie/game: motion 12
+    for (let y = 0; y < 12; y++) {
+      for (let x = 0; x < 40; x++) motion[y * 40 + x] = 12;
+    }
+    // bottom-right is a slowly moving webcam: motion 2 (diluted), bottom-left is still
+    for (let y = 18; y < 30; y++) {
+      for (let x = 20; x < 40; x++) motion[y * 40 + x] = 2;
+    }
+    const res = computeCornerAnalysis(f, motion, 0.5, 0.4);
+    expect(res.webcam['bottom-right']).toBe(true);
+    expect(res.webcam['bottom-left']).toBe(false);
+    expect(res.webcam['top-right']).toBe(true);
+    expect(res.webcam['top-left']).toBe(true);
+  });
+
+  it('does not flag a perfectly static bottom corner as a webcam', () => {
+    const f = frame(40, 30, 50);
+    const res = computeCornerAnalysis(f, new Float32Array(40 * 30), 0.5, 0.4);
+    expect(res.webcam).toEqual({
+      'bottom-right': false,
+      'bottom-left': false,
+      'top-right': false,
+      'top-left': false,
+    });
+  });
 });
 
 describe('PlacementPicker', () => {
-  it('waits for the 10s warm-up and then picks the calmest non-webcam corner once', () => {
+  it('defaults to the top-right corner', () => {
     const picker = new PlacementPicker({ startedAt: 0 });
+    expect(picker.update(analysis({}), 10_000)).toBe('top-right');
+  });
+
+  it('prefers a top corner when every corner looks like a webcam', () => {
+    const picker = new PlacementPicker({ startedAt: 0 });
+    const allCam = analysis(
+      { 'top-left': 50, 'top-right': 60, 'bottom-right': 10, 'bottom-left': 20 },
+      { 'bottom-right': true, 'bottom-left': true, 'top-right': true, 'top-left': true },
+    );
+    expect(picker.update(allCam, 10_000)).toBe('top-left');
+    // later decisions keep the chat out of webcam-flagged bottom corners too
+    expect(picker.update(allCam, 20_000)).toBe('top-left');
+    expect(picker.update(allCam, 30_000)).toBe('top-left');
+  });
+
+  it('never moves from a non-webcam corner into a flagged webcam corner', () => {
+    const picker = new PlacementPicker({ startedAt: 0, initial: 'bottom-right' });
+    expect(picker.update(analysis({}), 10_000)).toBe('bottom-right');
+    const trap = analysis(
+      { 'bottom-right': 100, 'top-left': 1, 'top-right': 10, 'bottom-left': 10 },
+      { 'top-left': true, 'top-right': true, 'bottom-left': true },
+    );
+    for (let t = 20_000; t <= 200_000; t += 10_000) {
+      expect(picker.update(trap, t)).toBe('bottom-right');
+    }
+  });
+
+  it('waits for the 10s warm-up and then picks the calmest non-webcam corner once', () => {
+    const picker = new PlacementPicker({ startedAt: 0, initial: 'bottom-right' });
     const late = analysis({ 'bottom-right': 100, 'bottom-left': 1, 'top-left': 2, 'top-right': 3 }, { 'bottom-left': true });
     expect(picker.update(late, 5_000)).toBe('bottom-right');
     expect(picker.isSettled).toBe(false);
@@ -118,7 +204,7 @@ describe('PlacementPicker', () => {
   });
 
   it('switches only after 3 consecutive 10s decisions with >=40% improvement and 90s dwell', () => {
-    const picker = new PlacementPicker({ startedAt: 0 });
+    const picker = new PlacementPicker({ startedAt: 0, initial: 'bottom-right' });
     const equal = analysis({});
     expect(picker.update(equal, 10_000)).toBe('bottom-right'); // initial = bottom-right
     const better = analysis({ 'bottom-right': 10, 'bottom-left': 5 }); // 50% better
@@ -143,7 +229,7 @@ describe('PlacementPicker', () => {
   });
 
   it('ignores improvements below 40% and resets streaks on a different challenger', () => {
-    const picker = new PlacementPicker({ startedAt: 0 });
+    const picker = new PlacementPicker({ startedAt: 0, initial: 'bottom-right' });
     expect(picker.update(analysis({}), 10_000)).toBe('bottom-right');
     const weak = analysis({ 'bottom-right': 10, 'bottom-left': 7 }); // 30% better
     for (let t = 20_000; t <= 120_000; t += 10_000) {
@@ -161,7 +247,7 @@ describe('PlacementPicker', () => {
   });
 
   it('leaves a webcam corner after 3 checks even before the 90s dwell, but not before 60s', () => {
-    const picker = new PlacementPicker({ startedAt: 0 });
+    const picker = new PlacementPicker({ startedAt: 0, initial: 'bottom-right' });
     expect(picker.update(analysis({}), 10_000)).toBe('bottom-right');
     const cam = analysis(
       { 'bottom-right': 1, 'bottom-left': 10, 'top-right': 12, 'top-left': 14 },

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { overlayConfigFor } from '../src/overlay/config';
+import { panelRect } from '../src/overlay/placement';
 import type { ChatMessage } from '../src/shared/types';
 
 const hlsMock = vi.hoisted(() => ({
@@ -161,6 +163,7 @@ interface Setup {
   setStartError: (err: Error | null) => void;
   audioContextCreated: () => number;
   ctxOptions: () => unknown;
+  canvasCtx: any;
 }
 
 async function setup(): Promise<Setup> {
@@ -178,7 +181,17 @@ async function setup(): Promise<Setup> {
     textBaseline: 'top',
     textAlign: 'left',
     globalAlpha: 1,
+    lineJoin: '',
+    shadowColor: '',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
     fillRect: vi.fn(),
+    strokeRect: vi.fn(),
     clearRect: vi.fn(),
     drawImage: vi.fn(),
     measureText: (text: string) => ({ width: text.length * 8 }),
@@ -369,6 +382,7 @@ async function setup(): Promise<Setup> {
     },
     audioContextCreated: () => audioContextCount,
     ctxOptions: () => capturedCtxOptions,
+    canvasCtx: ctx,
   };
 }
 
@@ -382,12 +396,13 @@ const startMsg = (sessionId: string) => ({
   startedAt: new Date(2026, 11, 22, 12, 0, 0).getTime(),
 });
 
-const startHlsMsg = (sessionId: string) => ({
+const startHlsMsg = (sessionId: string, extra: Record<string, unknown> = {}) => ({
   target: 'offscreen',
   type: 'OFFSCREEN_START_HLS',
   sessionId,
   channel: 'caedrel',
   startedAt: new Date(2026, 11, 22, 12, 0, 0).getTime(),
+  ...extra,
 });
 
 const chatMsg = (sessionId: string, id = 'm1'): ChatMessage => ({
@@ -581,6 +596,24 @@ describe('offscreen recorder lifecycle', () => {
     expect(h.sent.some((m) => m.type === 'REC_TRACK_ENDED')).toBe(true);
     expect(h.sent.some((m) => m.type === 'REC_ERROR')).toBe(false);
     expect(h.sent.find((m) => m.type === 'REC_SAVE_READY')).toMatchObject({ sessionId: 'h1', size: 3 });
+  });
+
+  it('keeps a manually selected chat corner instead of auto-placing', async () => {
+    const h = await setup();
+    expect(await h.send(startHlsMsg('h1', { chatPlacement: 'bottom-left' }))).toEqual({ ok: true });
+    await h.send({
+      target: 'offscreen',
+      type: 'CHAT_MESSAGE',
+      sessionId: 'h1',
+      message: chatMsg('h1'),
+    });
+    const cfg = overlayConfigFor(1280, 720);
+    const expected = panelRect(cfg, 'bottom-left', 1280, 720);
+    await waitFor(() =>
+      h.canvasCtx.fillRect.mock.calls.some(
+        (c: any[]) => c[0] === expected.x && c[1] === expected.y && c[2] === expected.width && c[3] === expected.height,
+      ),
+    );
   });
 
   it('removes the OPFS file on SAVE_DONE', async () => {

@@ -75,14 +75,19 @@ function wrapMessage(
   for (const badge of msg.badges ?? []) {
     pushAtom({ type: 'emote', alt: badge.alt, src: badge.url, badge: true }, cfg.fontSize);
   }
+  const paint = msg.paint;
   pushAtom(
     {
       type: 'text',
-      text: `${msg.author}: `,
+      text: msg.author,
       color: msg.color,
-      ...(msg.paint ? { paint: msg.paint } : {}),
+      ...(paint ? { paint } : {}),
     },
-    measure(`${msg.author}: `, cfg.fontSize),
+    measure(msg.author, cfg.fontSize),
+  );
+  pushAtom(
+    { type: 'text', text: ': ', color: '#9aa3b8' },
+    measure(': ', cfg.fontSize),
   );
 
   for (const part of msg.parts) {

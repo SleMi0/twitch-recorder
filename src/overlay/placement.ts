@@ -1,13 +1,50 @@
 import type { OverlayConfig } from './config';
+import { overlayBlockGap, overlayInnerPad } from './config';
 
-export type ChatPlacement = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
+export type ChatPlacement = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
+export type ChatPlacementMode = 'auto' | ChatPlacement;
 
+// Top corners first: with equal scores (or when every corner has motion) the
+// overlay prefers the top of the frame, keeping it away from bottom webcams.
 export const PLACEMENT_ORDER: ChatPlacement[] = [
-  'bottom-right',
-  'bottom-left',
   'top-right',
   'top-left',
+  'bottom-right',
+  'bottom-left',
 ];
+
+export const CHAT_PLACEMENT_MODES: ChatPlacementMode[] = [
+  'auto',
+  'top-right',
+  'top-left',
+  'bottom-right',
+  'bottom-left',
+];
+
+export function isChatPlacement(value: unknown): value is ChatPlacement {
+  return (
+    value === 'top-right' ||
+    value === 'top-left' ||
+    value === 'bottom-right' ||
+    value === 'bottom-left'
+  );
+}
+
+export function isChatPlacementMode(value: unknown): value is ChatPlacementMode {
+  return value === 'auto' || isChatPlacement(value);
+}
+
+export function resolveInitialPlacement(mode: unknown): {
+  mode: ChatPlacementMode;
+  placement: ChatPlacement;
+} {
+  if (isChatPlacement(mode)) return { mode, placement: mode };
+  return { mode: 'auto', placement: 'top-right' };
+}
+
+export function isBottomPlacement(placement: ChatPlacement): boolean {
+  return placement === 'bottom-right' || placement === 'bottom-left';
+}
 
 export interface PanelSize {
   width: number;
@@ -15,8 +52,8 @@ export interface PanelSize {
 }
 
 export function panelDimensions(cfg: OverlayConfig): PanelSize {
-  const gap = Math.max(2, Math.round(cfg.fontSize * 0.2));
-  const innerPad = Math.max(2, Math.round(cfg.padding * 0.5));
+  const gap = overlayBlockGap(cfg);
+  const innerPad = overlayInnerPad(cfg);
   return {
     width: cfg.maxWidth + 2 * cfg.padding,
     height: cfg.maxLines * cfg.lineHeight + (cfg.maxLines - 1) * gap + innerPad * 2,
@@ -36,7 +73,7 @@ export function panelRect(
 ): PanelRect {
   const { width, height } = panelDimensions(cfg);
   const right = placement === 'bottom-right' || placement === 'top-right';
-  const bottom = placement === 'bottom-right' || placement === 'bottom-left';
+  const bottom = isBottomPlacement(placement);
   return {
     x: right ? canvasWidth - cfg.marginRight - width : cfg.marginRight,
     y: bottom ? canvasHeight - cfg.marginBottom - height : cfg.marginBottom,
@@ -100,15 +137,30 @@ function cornerRegion(
   const w = Math.max(1, Math.min(width, Math.ceil(width * Math.min(1, Math.max(0, panelWidthFraction)))));
   const h = Math.max(1, Math.min(height, Math.ceil(height * Math.min(1, Math.max(0, panelHeightFraction)))));
   const right = placement === 'bottom-right' || placement === 'top-right';
-  const bottom = placement === 'bottom-right' || placement === 'bottom-left';
+  const bottom = isBottomPlacement(placement);
   return { x0: right ? width - w : 0, y0: bottom ? height - h : 0, width: w, height: h };
 }
 
+/** Minimum average motion for a bottom corner to be treated as a webcam. */
+export const BOTTOM_WEBCAM_MIN_MOTION = 1.2;
+/** Relative share of the busiest corner needed for a bottom webcam flag. */
+export const BOTTOM_WEBCAM_MOTION_RATIO = 0.12;
+
 /**
  * Busyness per corner = 4 * rolling motion + spatial edge detail.
- * A corner is marked `webcam` when its motion is significant both absolutely
- * (>= 4) and relative to the busiest corner (>= 55% of it): a webcam is a
- * persistently moving rectangle while HUD/background stays static.
+ *
+ * Webcam detection:
+ * - bottom corners are where webcams usually sit. A webcam can cover only a
+ *   part of the corner region or sit still-ish, so its averaged motion looks
+ *   small compared with gameplay/movies. Bottom corners therefore get a lower
+ *   threshold: any sustained motion >= 1.2 (and >= 12% of the busiest corner)
+ *   marks them as a webcam;
+ * - top corners use the stricter threshold (>= 4 and >= 55% of the busiest
+ *   corner), so busy gameplay up top is not mistaken for a webcam.
+ *
+ * The picker ranks non-webcam corners above webcam corners; when every corner
+ * has motion it prefers top corners, so the chat does not land on bottom
+ * webcams on busy frames.
  */
 export function computeCornerAnalysis(
   frame: LumaFrame,
@@ -153,7 +205,11 @@ export function computeCornerAnalysis(
   }
 
   const maxMotion = Math.max(...PLACEMENT_ORDER.map((p) => motion[p]));
-  const threshold = Math.max(4, maxMotion * 0.55);
+  const topThreshold = Math.max(4, maxMotion * 0.55);
+  const bottomThreshold = Math.max(
+    BOTTOM_WEBCAM_MIN_MOTION,
+    maxMotion * BOTTOM_WEBCAM_MOTION_RATIO,
+  );
   const webcam: Record<ChatPlacement, boolean> = {
     'bottom-right': false,
     'bottom-left': false,
@@ -161,7 +217,13 @@ export function computeCornerAnalysis(
     'top-left': false,
   };
   for (const placement of PLACEMENT_ORDER) {
-    webcam[placement] = maxMotion > 0 && motion[placement] >= threshold;
+    if (maxMotion <= 0) {
+      webcam[placement] = false;
+    } else if (isBottomPlacement(placement)) {
+      webcam[placement] = motion[placement] >= bottomThreshold;
+    } else {
+      webcam[placement] = motion[placement] >= topThreshold;
+    }
   }
   return { scores, motion, webcam };
 }
@@ -180,10 +242,12 @@ export interface PlacementPickerOptions {
 
 /**
  * Stable chat placement:
- * - first 10s = warm-up, then choose the initial corner once (non-webcam first);
+ * - first 10s = warm-up, then choose the initial corner once; a non-webcam
+ *   corner always beats a webcam corner, and when every corner has motion the
+ *   top corners win;
  * - decisions only every 10s;
  * - normal move: challenger is better by >= 40% for 3 decisions in a row and
- *   >= 90s passed since the last move;
+ *   >= 90s passed since the last move; never moves into a flagged webcam;
  * - webcam exception: if the current corner is a webcam for 3 decisions in a
  *   row, move to the best non-webcam corner after >= 60s since the last move;
  * - after any move the 90s dwell starts again.
@@ -208,7 +272,7 @@ export class PlacementPicker {
   private webcamStreak = 0;
 
   constructor(options: PlacementPickerOptions) {
-    this.initial = options.initial ?? 'bottom-right';
+    this.initial = options.initial ?? 'top-right';
     this.current = this.initial;
     this.startedAt = options.startedAt;
     this.warmupMs = options.warmupMs ?? 10_000;
@@ -226,10 +290,25 @@ export class PlacementPicker {
     return this.settled;
   }
 
+  private rank(analysis: CornerAnalysis, placement: ChatPlacement): [number, number, number] {
+    const anyCalm = PLACEMENT_ORDER.some((p) => !analysis.webcam[p]);
+    const webcamTier = analysis.webcam[placement] ? 1 : 0;
+    const bottomBias = !anyCalm && isBottomPlacement(placement) ? 1 : 0;
+    return [webcamTier, bottomBias, analysis.scores[placement]];
+  }
+
+  private compare(analysis: CornerAnalysis, a: ChatPlacement, b: ChatPlacement): number {
+    const ra = this.rank(analysis, a);
+    const rb = this.rank(analysis, b);
+    if (ra[0] !== rb[0]) return ra[0] - rb[0];
+    if (ra[1] !== rb[1]) return ra[1] - rb[1];
+    return ra[2] - rb[2];
+  }
+
   private chooseBest(analysis: CornerAnalysis, candidates: ChatPlacement[]): ChatPlacement {
-    let best = candidates[0];
-    for (const placement of candidates.slice(1)) {
-      if (analysis.scores[placement] < analysis.scores[best] - 1e-9) best = placement;
+    let best = candidates.includes(this.current) ? this.current : candidates[0];
+    for (const placement of candidates) {
+      if (this.compare(analysis, placement, best) < -1e-9) best = placement;
     }
     return best;
   }
@@ -237,9 +316,7 @@ export class PlacementPicker {
   update(analysis: CornerAnalysis, now: number): ChatPlacement {
     if (!this.settled) {
       if (now - this.startedAt < this.warmupMs) return this.current;
-      const calm = PLACEMENT_ORDER.filter((p) => !analysis.webcam[p]);
-      const pool = calm.length > 0 ? calm : PLACEMENT_ORDER;
-      this.current = this.chooseBest(analysis, pool);
+      this.current = this.chooseBest(analysis, PLACEMENT_ORDER);
       this.settled = true;
       this.lastMoveAt = now;
       this.lastDecisionAt = now;
@@ -276,6 +353,13 @@ export class PlacementPicker {
       this.current = challenger;
       this.lastMoveAt = now;
       this.webcamStreak = 0;
+      this.challenger = null;
+      this.challengerStreak = 0;
+      return this.current;
+    }
+
+    // Never move from a clean corner into a webcam-flagged corner.
+    if (analysis.webcam[challenger] && !currentWebcam) {
       this.challenger = null;
       this.challengerStreak = 0;
       return this.current;

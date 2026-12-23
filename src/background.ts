@@ -102,6 +102,7 @@ async function handleStart(req: Extract<BackgroundRequest, { type: 'START' }>): 
       channel: req.channel,
       startedAt: next.startedAt,
       quality: req.quality,
+      ...(req.chatPlacement ? { chatPlacement: req.chatPlacement } : {}),
     });
     if (res?.ok) {
       apply(stored, { type: 'REC_STARTED' });
@@ -169,6 +170,7 @@ async function handleStartHls(
       channel,
       startedAt: next.startedAt,
       quality: req.quality,
+      ...(req.chatPlacement ? { chatPlacement: req.chatPlacement } : {}),
       ...(oauthToken ? { oauthToken } : {}),
     });
     if (res?.ok) {

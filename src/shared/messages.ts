@@ -1,6 +1,7 @@
 import type { ChatMessage } from './types';
 import type { SessionState } from './session';
 import type { RecordingQuality } from '../recorder/quality';
+import type { ChatPlacementMode } from '../overlay/placement';
 
 // Popup -> background
 export interface GetStateRequest {
@@ -14,12 +15,14 @@ export interface StartRequest {
   tabId: number;
   channel: string;
   quality?: RecordingQuality;
+  chatPlacement?: ChatPlacementMode;
 }
 export interface StartHlsRequest {
   target: 'background';
   type: 'START_HLS';
   channel: string;
   quality?: RecordingQuality;
+  chatPlacement?: ChatPlacementMode;
 }
 export interface StopRequest {
   target: 'background';
@@ -59,6 +62,7 @@ export interface OffscreenStartMessage {
   channel: string;
   startedAt: number;
   quality?: RecordingQuality;
+  chatPlacement?: ChatPlacementMode;
 }
 export interface OffscreenStartHlsMessage {
   target: 'offscreen';
@@ -67,6 +71,7 @@ export interface OffscreenStartHlsMessage {
   channel: string;
   startedAt: number;
   quality?: RecordingQuality;
+  chatPlacement?: ChatPlacementMode;
   /** Twitch OAuth token from the local auth-token cookie (Twitch Turbo/subs remove ads). */
   oauthToken?: string;
 }

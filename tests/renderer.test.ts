@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { OverlayConfig } from '../src/overlay/config';
 import type { OverlayBlock } from '../src/overlay/layout';
+import { panelDimensions } from '../src/overlay/placement';
 import { drawOverlay } from '../src/overlay/renderer';
 
 const cfg: OverlayConfig = {
@@ -8,67 +9,130 @@ const cfg: OverlayConfig = {
   padding: 4, ttlMs: 20000, fadeMs: 1500, maxLines: 4,
 };
 
-function fakeCtx() {
-  return {
+function fakeCtx(opts: { roundRect?: boolean } = {}) {
+  const gradients: Array<{ args: number[]; stops: Array<[number, string]> }> = [];
+  const ops: Array<{ op: string; style?: unknown; args?: unknown[] }> = [];
+  const ctx: any = {
     canvas: { width: 400, height: 300 },
     font: '',
     fillStyle: '',
     strokeStyle: '',
     lineWidth: 0,
+    lineJoin: '',
     textBaseline: 'top',
     textAlign: 'left',
     globalAlpha: 1,
-    fillRect: vi.fn(),
+    shadowColor: '',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    fill: vi.fn(() => ops.push({ op: 'fill', style: ctx.fillStyle })),
+    stroke: vi.fn(() => ops.push({ op: 'stroke', style: ctx.strokeStyle, args: [ctx.lineWidth] })),
+    fillRect: vi.fn((...args: unknown[]) => ops.push({ op: 'fillRect', style: ctx.fillStyle, args })),
+    strokeRect: vi.fn((...args: unknown[]) => ops.push({ op: 'strokeRect', style: ctx.strokeStyle, args })),
     drawImage: vi.fn(),
     strokeText: vi.fn(),
-    fillText: vi.fn(),
+    fillText: vi.fn((...args: unknown[]) => ops.push({ op: 'fillText', style: ctx.fillStyle, args })),
     measureText: vi.fn((text: string) => ({ width: text.length * 10 })),
+    createLinearGradient: vi.fn((...args: number[]) => {
+      const gradient = {
+        args,
+        stops: [] as Array<[number, string]>,
+        addColorStop: vi.fn((at: number, color: string) => gradient.stops.push([at, color])),
+      };
+      gradients.push(gradient);
+      return gradient;
+    }),
+    createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+    createPattern: vi.fn(() => ({})),
   };
+  if (opts.roundRect !== false) ctx.roundRect = vi.fn();
+  return { ctx, gradients, ops };
 }
 
 describe('drawOverlay', () => {
-  it('draws one fixed-size panel whose geometry does not depend on messages', () => {
-    const expectedWidth = cfg.maxWidth + 2 * cfg.padding;
-    const gap = Math.max(2, Math.round(cfg.fontSize * 0.2));
-    const innerPad = Math.max(2, Math.round(cfg.padding * 0.5));
-    const expectedHeight = cfg.maxLines * cfg.lineHeight + (cfg.maxLines - 1) * gap + innerPad * 2;
-    const expectedX = 400 - cfg.marginRight - expectedWidth;
-    const expectedY = 300 - cfg.marginBottom - expectedHeight;
+  it('paints a gradient glass panel with border and accent line at fixed geometry', () => {
+    const { width, height } = panelDimensions(cfg);
+    const expectedX = 400 - cfg.marginRight - width;
+    const expectedY = 300 - cfg.marginBottom - height;
+    const radius = Math.min(18, Math.max(6, Math.round(cfg.fontSize * 0.62)));
+    const { ctx, gradients, ops } = fakeCtx();
 
-    const emptyCtx = fakeCtx();
-    drawOverlay(emptyCtx as any, cfg, [], () => null, 400, 300, true);
-    expect(emptyCtx.fillRect).toHaveBeenCalledTimes(1);
-    expect(emptyCtx.fillRect).toHaveBeenCalledWith(expectedX, expectedY, expectedWidth, expectedHeight);
+    drawOverlay(ctx as any, cfg, [], () => null, 400, 300, true);
+    expect(ctx.roundRect).toHaveBeenCalledWith(expectedX, expectedY, width, height, [radius, 0, 0, radius]);
+    expect(ctx.fill).toHaveBeenCalledTimes(1);
+    expect(ctx.stroke).toHaveBeenCalledTimes(1);
 
+    // Vertical dark gradient for the panel background, then the accent gradient.
+    expect(gradients).toHaveLength(2);
+    expect(gradients[0].args).toEqual([expectedX, expectedY, expectedX, expectedY + height]);
+    expect(gradients[0].stops.map((s) => s[1])).toEqual([
+      'rgba(16, 15, 28, 0.62)',
+      'rgba(10, 10, 18, 0.72)',
+      'rgba(6, 7, 13, 0.82)',
+    ]);
+    expect(ops.find((o) => o.op === 'fill')?.style).toBe(gradients[0]);
+    expect(ops.find((o) => o.op === 'stroke')).toMatchObject({
+      style: 'rgba(255, 255, 255, 0.12)',
+      args: [1],
+    });
+
+    const accentPad = Math.round(cfg.padding * 0.75);
+    const accentX = expectedX + accentPad;
+    const accentW = width - accentPad * 2;
+    const accentH = Math.max(2, Math.round(cfg.fontSize * 0.075));
+    const accent = ops.find((o) => o.op === 'fillRect');
+    expect(accent).toMatchObject({
+      style: gradients[1],
+      args: [accentX, expectedY + 1, accentW, accentH],
+    });
+    expect(gradients[1].stops.map((s) => s[1])).toEqual([
+      'rgba(145, 70, 255, 0.95)',
+      'rgba(255, 92, 154, 0.55)',
+      'rgba(255, 92, 154, 0)',
+    ]);
+    expect(gradients[1].args).toEqual([accentX, 0, accentX + accentW, 0]);
+  });
+
+  it('keeps the panel geometry independent of messages', () => {
+    const { width, height } = panelDimensions(cfg);
+    const expectedX = 400 - cfg.marginRight - width;
+    const expectedY = 300 - cfg.marginBottom - height;
     const blocks: OverlayBlock[] = [{
       id: 'b', width: 20, opacity: 1,
       lines: [{ width: 10, height: 14, tokens: [{ type: 'text', text: 'hi', color: '#fff' }] }],
     }];
-    const oneMsgCtx = fakeCtx();
-    drawOverlay(oneMsgCtx as any, cfg, blocks, () => null, 400, 300);
-    expect(oneMsgCtx.fillRect).toHaveBeenCalledTimes(1);
-    expect(oneMsgCtx.fillRect).toHaveBeenCalledWith(expectedX, expectedY, expectedWidth, expectedHeight);
+    const { ctx } = fakeCtx();
+    drawOverlay(ctx as any, cfg, blocks, () => null, 400, 300);
+    expect(ctx.roundRect).toHaveBeenCalledWith(expectedX, expectedY, width, height, expect.any(Array));
   });
 
   it('places the same fixed panel in the chosen corner', () => {
-    const ctx = fakeCtx();
-    drawOverlay(ctx as any, cfg, [], () => null, 400, 300, true, 'top-left');
-    expect(ctx.fillRect).toHaveBeenCalledTimes(1);
-    expect(ctx.fillRect).toHaveBeenCalledWith(cfg.marginRight, cfg.marginBottom, cfg.maxWidth + 2 * cfg.padding, expect.any(Number));
-    const ctx2 = fakeCtx();
-    drawOverlay(ctx2 as any, cfg, [], () => null, 400, 300, true, 'top-right');
-    expect(ctx2.fillRect).toHaveBeenCalledWith(400 - cfg.marginRight - (cfg.maxWidth + 2 * cfg.padding), cfg.marginBottom, cfg.maxWidth + 2 * cfg.padding, expect.any(Number));
+    const { width, height } = panelDimensions(cfg);
+    const radius = Math.min(18, Math.max(6, Math.round(cfg.fontSize * 0.62)));
+    const left = fakeCtx();
+    drawOverlay(left.ctx as any, cfg, [], () => null, 400, 300, true, 'top-left');
+    expect(left.ctx.roundRect).toHaveBeenCalledWith(cfg.marginRight, cfg.marginBottom, width, height, [0, radius, radius, 0]);
+    const right = fakeCtx();
+    drawOverlay(right.ctx as any, cfg, [], () => null, 400, 300, true, 'top-right');
+    expect(right.ctx.roundRect).toHaveBeenCalledWith(400 - cfg.marginRight - width, cfg.marginBottom, width, height, [radius, 0, 0, radius]);
+  });
+
+  it('falls back to square fills when roundRect is unavailable', () => {
+    const { width, height } = panelDimensions(cfg);
+    const expectedX = 400 - cfg.marginRight - width;
+    const expectedY = 300 - cfg.marginBottom - height;
+    const { ctx } = fakeCtx({ roundRect: false });
+    drawOverlay(ctx as any, cfg, [], () => null, 400, 300, true);
+    expect(ctx.fillRect).toHaveBeenCalledWith(expectedX, expectedY, width, height);
+    expect(ctx.strokeRect).toHaveBeenCalledWith(expectedX + 0.5, expectedY + 0.5, width - 1, height - 1);
   });
 
   it('paints nick gradients with shadows and draws badge images smaller than emote squares', () => {
-    const ctx: any = {
-      ...fakeCtx(),
-      save: vi.fn(),
-      restore: vi.fn(),
-      createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
-      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
-      createPattern: vi.fn(() => ({})),
-    };
+    const { ctx, gradients, ops } = fakeCtx();
     const bitmap = { width: 32 } as unknown as ImageBitmap;
     const blocks: OverlayBlock[] = [{
       id: 'p1',
@@ -81,29 +145,33 @@ describe('drawOverlay', () => {
           { type: 'emote', alt: 'Mod', src: 'https://cdn/mod/2', badge: true },
           {
             type: 'text',
-            text: 'Alice: ',
+            text: 'Alice',
             color: '#fff',
             paint: {
               layers: [{ type: 'linear-gradient', angle: 90, repeating: false, stops: [{ at: 0, color: '#f00' }, { at: 1, color: '#00f' }], opacity: 1 }],
               shadows: [{ color: '#0f0', offsetX: 0, offsetY: 0, blur: 0.2 }],
             },
           },
+          { type: 'text', text: ': ', color: '#9aa3b8' },
           { type: 'text', text: 'hi', color: '#ffffff' },
         ],
       }],
     }];
     drawOverlay(ctx as any, cfg, blocks, (src) => (src.includes('mod') ? bitmap : null), 400, 300);
-    expect(ctx.createLinearGradient).toHaveBeenCalledTimes(1);
-    expect(ctx.save).toHaveBeenCalledTimes(1);
-    expect(ctx.restore).toHaveBeenCalledTimes(1);
+    expect(ctx.createLinearGradient).toHaveBeenCalledTimes(3);
+    expect(ctx.save).toHaveBeenCalled();
+    expect(ctx.restore).toHaveBeenCalled();
     expect(ctx.drawImage).toHaveBeenCalledWith(bitmap, expect.any(Number), expect.any(Number), 9, 9);
-    const fillCalls = ctx.fillText.mock.calls.map((c: any[]) => c[0]);
-    expect(fillCalls).toContain('Alice: ');
-    expect(fillCalls).toContain('hi');
+    const fills = ops.filter((o) => o.op === 'fillText');
+    const author = fills.find((o) => o.args?.[0] === 'Alice');
+    expect(author?.style).toBe(gradients[2]);
+    const colon = fills.find((o) => o.args?.[0] === ': ');
+    expect(colon?.style).toBe('#9aa3b8');
+    expect(fills.map((o) => o.args?.[0])).toContain('hi');
   });
 
   it('caches token widths across frames for the same block objects', () => {
-    const ctx = fakeCtx();
+    const { ctx } = fakeCtx();
     const blocks: OverlayBlock[] = [{
       id: 'b1',
       width: 120,

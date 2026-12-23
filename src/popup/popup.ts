@@ -2,6 +2,7 @@ import { channelFromUrl } from '../shared/channel';
 import type { BackgroundRequest, GetStateResponse, OkResponse } from '../shared/messages';
 import type { RecordingQuality } from '../recorder/quality';
 import { isRecordingQuality } from '../recorder/quality';
+import { isChatPlacementMode, type ChatPlacementMode } from '../overlay/placement';
 import { IDLE_SESSION, type SessionState } from '../shared/session';
 import { popupView, type PopupAction, type PopupView } from './view';
 
@@ -12,6 +13,7 @@ const timerEl = document.getElementById('timer');
 const actionsEl = document.getElementById('actions');
 const hlsChannelEl = document.getElementById('hls-channel') as HTMLInputElement | null;
 const qualityEl = document.getElementById('quality') as HTMLSelectElement | null;
+const chatPlacementEl = document.getElementById('chat-placement') as HTMLSelectElement | null;
 
 if (!statusEl || !timerEl || !actionsEl) {
   throw new Error('Popup markup is incomplete');
@@ -27,10 +29,16 @@ let latestState: SessionState = IDLE_SESSION;
 let notice: string | null = null;
 let busy = false;
 let quality: RecordingQuality = 'high';
+let chatPlacement: ChatPlacementMode = 'auto';
 
 function currentQuality(): RecordingQuality {
   const value = qualityEl?.value;
   return isRecordingQuality(value) ? value : 'high';
+}
+
+function currentChatPlacement(): ChatPlacementMode {
+  const value = chatPlacementEl?.value;
+  return isChatPlacementMode(value) ? value : 'auto';
 }
 
 function sendToBackground<T>(message: BackgroundRequest): Promise<T | undefined> {
@@ -101,6 +109,7 @@ async function runAction(action: ActionName): Promise<void> {
         tabId: activeTab.id,
         channel,
         quality: currentQuality(),
+        chatPlacement: currentChatPlacement(),
       });
       if (!res?.ok) notice = res?.error ?? 'Не удалось запустить запись';
     } catch (err) {
@@ -121,6 +130,7 @@ async function runAction(action: ActionName): Promise<void> {
       type: 'START_HLS',
       channel: targetChannel,
       quality: currentQuality(),
+      chatPlacement: currentChatPlacement(),
     });
     if (!res?.ok) notice = res?.error ?? 'Не удалось запустить запись без вкладки';
     return;
@@ -163,13 +173,20 @@ async function init(): Promise<void> {
   activeTab = tabs[0] ?? null;
   channel = channelFromUrl(activeTab?.url);
   if (channel && hlsChannelEl && !hlsChannelEl.value) hlsChannelEl.value = channel;
-  const saved = await chrome.storage.local.get('quality').catch(() => ({}) as Record<string, unknown>);
+  const saved = await chrome.storage.local.get(['quality', 'chatPlacement']).catch(() => ({}) as Record<string, unknown>);
   const storedQuality = saved ? (saved as { quality?: unknown }).quality : undefined;
   if (isRecordingQuality(storedQuality)) quality = storedQuality;
   if (qualityEl) qualityEl.value = quality;
+  const storedPlacement = saved ? (saved as { chatPlacement?: unknown }).chatPlacement : undefined;
+  if (isChatPlacementMode(storedPlacement)) chatPlacement = storedPlacement;
+  if (chatPlacementEl) chatPlacementEl.value = chatPlacement;
   qualityEl?.addEventListener('change', () => {
     quality = currentQuality();
     void chrome.storage.local.set({ quality }).catch(() => {});
+  });
+  chatPlacementEl?.addEventListener('change', () => {
+    chatPlacement = currentChatPlacement();
+    void chrome.storage.local.set({ chatPlacement }).catch(() => {});
   });
   await refresh();
   setInterval(() => {

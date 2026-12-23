@@ -15,7 +15,7 @@ describe('overlayConfigFor', () => {
   it('scales with 1920x1080', () => {
     expect(overlayConfigFor(1920, 1080)).toEqual({
       fontSize: 26, lineHeight: 35, maxWidth: 653, marginRight: 0, marginBottom: 22,
-      padding: 10, ttlMs: 20000, fadeMs: 1500, maxLines: 10,
+      padding: 13, ttlMs: 20000, fadeMs: 1500, maxLines: 10,
     });
   });
 });
@@ -29,11 +29,12 @@ describe('layoutOverlay', () => {
     expect(layoutOverlay([msg('a', now + 50, 'x')], now, cfg, measure)[0].opacity).toBe(1);
   });
 
-  it('wraps long text and keeps author token with message color', () => {
+  it('wraps long text and keeps author token with message color, colon muted', () => {
     const blocks = layoutOverlay([msg('a', 1000, 'abcdefghijklmnopqrst', 'bob')], 1000, cfg, measure);
     expect(blocks[0].lines.length).toBeGreaterThan(1);
     for (const l of blocks[0].lines) expect(l.width).toBeLessThanOrEqual(100);
-    expect(blocks[0].lines[0].tokens[0]).toEqual({ type: 'text', text: 'bob: ', color: '#ff0000' });
+    expect(blocks[0].lines[0].tokens[0]).toEqual({ type: 'text', text: 'bob', color: '#ff0000' });
+    expect(blocks[0].lines[0].tokens[1]).toEqual({ type: 'text', text: ': ', color: '#9aa3b8' });
   });
 
   it('keeps only the newest messages within maxLines', () => {
@@ -53,7 +54,7 @@ describe('layoutOverlay', () => {
     const m: ChatMessage = { id: 'e', ts: 1, author: 'a', color: '#fff', parts: [{ type: 'emote', alt: 'Kappa', src: 'https://x/k' }] };
     const [block] = layoutOverlay([m], 1, cfg, measure, () => false);
     expect(block.lines[0].width).toBe(measure('a: ', 10) + measure('Kappa', 10));
-    expect(block.lines[0].tokens[1]).toEqual({ type: 'text', text: 'Kappa', color: '#ffffff' });
+    expect(block.lines[0].tokens[2]).toEqual({ type: 'text', text: 'Kappa', color: '#ffffff' });
     expect(block.width).toBe(cfg.maxWidth + 2 * cfg.padding);
   });
 
@@ -67,8 +68,9 @@ describe('layoutOverlay', () => {
     };
     const [block] = layoutOverlay([m], 1, cfg, measure);
     expect(block.lines[0].tokens[0]).toEqual({ type: 'emote', alt: 'Mod', src: 'https://cdn/mod/2', badge: true });
-    expect(block.lines[0].tokens[1]).toEqual({ type: 'text', text: 'a: ', color: '#fff', paint });
-    expect(block.lines[0].tokens[2]).toEqual({ type: 'text', text: 'hi', color: '#ffffff' });
+    expect(block.lines[0].tokens[1]).toEqual({ type: 'text', text: 'a', color: '#fff', paint });
+    expect(block.lines[0].tokens[2]).toEqual({ type: 'text', text: ': ', color: '#9aa3b8' });
+    expect(block.lines[0].tokens[3]).toEqual({ type: 'text', text: 'hi', color: '#ffffff' });
   });
 
   it('gives all visible blocks the same fixed column width regardless of content', () => {

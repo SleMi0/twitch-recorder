@@ -15,7 +15,7 @@ interface Harness {
   setOffscreenResponder: (fn: (msg: any) => any) => void;
   setDownloadFailure: (err: Error | null) => void;
   state: () => Promise<any>;
-  startRecording: (tabId?: number, channel?: string) => Promise<any>;
+  startRecording: (tabId?: number, channel?: string, extra?: Record<string, unknown>) => Promise<any>;
   setTwitchAuthToken: (token: string | null) => void;
 }
 
@@ -150,8 +150,8 @@ async function createHarness(): Promise<Harness> {
       downloadFailure = err;
     },
     state: async () => (await dispatch({ target: 'background', type: 'GET_STATE' })).state,
-    startRecording: async (tabId = 7, channel = 'caedrel') =>
-      dispatch({ target: 'background', type: 'START', streamId: 'stream-1', tabId, channel }),
+    startRecording: async (tabId = 7, channel = 'caedrel', extra = {}) =>
+      dispatch({ target: 'background', type: 'START', streamId: 'stream-1', tabId, channel, ...extra }),
     setTwitchAuthToken: (token) => {
       twitchAuthToken = token;
     },
@@ -372,6 +372,28 @@ describe('background orchestration', () => {
     expect(await h.sendPopup({ type: 'START_HLS', channel: 'shroud' })).toEqual({ ok: true });
     expect(seen.find((m) => m.type === 'OFFSCREEN_START_HLS')).toMatchObject({
       oauthToken: 'oauth-token-1234567890',
+    });
+  });
+
+  it('forwards the chosen chat placement to offscreen in both recording modes', async () => {
+    const h = await createHarness();
+    expect(
+      await h.startRecording(7, 'caedrel', { chatPlacement: 'bottom-left' }),
+    ).toEqual({ ok: true });
+    expect(h.offscreenMessages.find((m) => m.type === 'OFFSCREEN_START')).toMatchObject({
+      chatPlacement: 'bottom-left',
+    });
+    await h.sendPopup({ type: 'STOP' });
+    await waitFor(async () => (await h.state()).status === 'stopping');
+    const { sessionId } = await h.state();
+    await reachSaveReady(h, sessionId);
+    h.emitDownloadChanged({ id: 1, state: { current: 'complete' } });
+    await waitFor(async () => (await h.state()).status === 'saved');
+    expect(
+      await h.sendPopup({ type: 'START_HLS', channel: 'shroud', chatPlacement: 'top-left' }),
+    ).toEqual({ ok: true });
+    expect(h.offscreenMessages.find((m) => m.type === 'OFFSCREEN_START_HLS')).toMatchObject({
+      chatPlacement: 'top-left',
     });
   });
 

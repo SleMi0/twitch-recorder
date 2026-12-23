@@ -4,15 +4,17 @@ import { ChatSyncQueue, estimateChatDelaySeconds } from '../chat/syncQueue';
 import { SevenTvCosmeticsService } from '../chat/cosmetics';
 import { fetchTwitchBadges, resolveBadge } from '../chat/twitchBadges';
 import { drawCompositedFrame } from '../recorder/compositor';
-import { overlayConfigFor, type OverlayConfig } from '../overlay/config';
+import { overlayConfigFor, overlayFont, type OverlayConfig } from '../overlay/config';
 import { EmoteCache } from '../overlay/emoteCache';
 import { drawOverlay } from '../overlay/renderer';
 import {
   computeCornerAnalysis,
   panelDimensions,
   PlacementPicker,
+  resolveInitialPlacement,
   updateMotionMap,
   type ChatPlacement,
+  type ChatPlacementMode,
   type LumaFrame,
 } from '../overlay/placement';
 import { ChatBuffer } from '../recorder/chatBuffer';
@@ -97,6 +99,7 @@ interface Session {
   overlayCfg: OverlayConfig | null;
   overlayActive: boolean;
   placement: ChatPlacement;
+  placementMode: ChatPlacementMode;
   placementPicker: PlacementPicker;
   analysisCanvas: HTMLCanvasElement | null;
   analysisCtx: CanvasRenderingContext2D | null;
@@ -260,7 +263,7 @@ function drawTick(session: Session): void {
     }
     // Canvas resolution is fixed for the whole recording so the chat overlay
     // keeps exactly the same size even if the source video changes size.
-    analyzeOverlayPlacement(session, now);
+    if (session.placementMode === 'auto') analyzeOverlayPlacement(session, now);
     if (session.pendingChat) {
       const released = session.pendingChat.release(videoEl.currentTime, Date.now());
       if (released.length > 0) {
@@ -271,7 +274,7 @@ function drawTick(session: Session): void {
     }
     const cfg = session.cfg;
     const measure = (text: string, fontSize: number): number => {
-      context.font = `${fontSize}px "Segoe UI", sans-serif`;
+      context.font = overlayFont(fontSize);
       return context.measureText(text).width;
     };
     // Layout refreshes at 10Hz (fade/TTL/emote cache updates); at 60fps the
@@ -378,6 +381,7 @@ async function cleanupCapture(session: Session): Promise<void> {
 async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
   if (current) return { ok: false, error: 'Уже идёт запись' };
   const profile = qualityProfile(msg.quality);
+  const placement = resolveInitialPlacement(msg.chatPlacement);
 
   const session: Session = {
     sessionId: msg.sessionId,
@@ -400,7 +404,8 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     overlayBlocks: null,
     overlayCfg: null,
     overlayActive: false,
-    placement: 'bottom-right',
+    placement: placement.placement,
+    placementMode: placement.mode,
     placementPicker: new PlacementPicker({ startedAt: Date.now() }),
     analysisCanvas: null,
     analysisCtx: null,
@@ -513,6 +518,7 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
 async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkResponse> {
   if (current) return { ok: false, error: 'Уже идёт запись' };
   const profile = qualityProfile(msg.quality);
+  const placement = resolveInitialPlacement(msg.chatPlacement);
 
   const session: Session = {
     sessionId: msg.sessionId,
@@ -535,7 +541,8 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     overlayBlocks: null,
     overlayCfg: null,
     overlayActive: false,
-    placement: 'bottom-right',
+    placement: placement.placement,
+    placementMode: placement.mode,
     placementPicker: new PlacementPicker({ startedAt: Date.now() }),
     analysisCanvas: null,
     analysisCtx: null,
