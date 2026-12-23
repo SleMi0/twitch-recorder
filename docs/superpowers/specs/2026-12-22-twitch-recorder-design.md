@@ -175,8 +175,13 @@ interface ChatMessage {
 - **Управление:** кастомные контролы (`#seek` range 0..1000 с CSS
   `--played/--buffered`, `#volume`, `#speed`, play/pause, ±5 с, prev/next,
   PiP, fullscreen на `#video-shell`), клик по видео/центр-кнопке —
-  play/pause, двойной клик — fullscreen; авто-скрытие контролов через 2.8 с
-  при воспроизведении и отсутствии hover/focus; toast для ошибок.
+  play/pause, двойной клик — fullscreen; авто-скрытие всего интерфейса через
+  7 с бездействия при воспроизведении (`IDLE_HIDE_MS = 7000`,
+  `src/player/idle.ts`): `body.ui-idle` плавно скрывает шапку, плейлист,
+  футер и контролы (CSS transitions max-height/grid-template-columns/opacity,
+  видео разворачивается на всё окно); любое движение мыши/клавиша/фокус
+  снимают `ui-idle`; на паузе и в пустом состоянии интерфейс не скрывается;
+  toast для ошибок.
 - **Горячие клавиши:** `shortcutAction` (`src/player/shortcuts.ts`):
   `Space/K` toggle, `←/→` ±5 с, `J/L` ±10 с, `↑/↓` ±5% громкости, `M` mute,
   `F` fullscreen, `I` PiP, `N/P` next/prev, `0–9` — доля длительности;

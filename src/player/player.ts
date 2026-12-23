@@ -1,4 +1,5 @@
 import { formatBytes, formatTime } from './format';
+import { IDLE_HIDE_MS, shouldAutoHidePlayerUi } from './idle';
 import { Playlist, isSupportedVideoFile, type PlaylistEntry } from './playlist';
 import { shortcutAction } from './shortcuts';
 import { remuxWebm } from './webmRemux';
@@ -259,8 +260,7 @@ async function playEntry(entry: PlaylistEntry): Promise<void> {
   playlist.select(entry.id);
   renderPlaylist();
   updateNowPlaying(entry);
-  document.body.classList.remove('is-empty');
-  videoShell.classList.remove('controls-hidden');
+  document.body.classList.remove('is-empty', 'ui-idle');
   setLoading('Подготовка файла…');
   try {
     const prepared = await prepareEntry(entry, (fraction) => {
@@ -317,9 +317,8 @@ function resetEmpty(): void {
   video.pause();
   video.removeAttribute('src');
   video.load();
-  document.body.classList.remove('is-playing', 'is-muted');
+  document.body.classList.remove('is-playing', 'is-muted', 'ui-idle');
   document.body.classList.add('is-empty');
-  videoShell.classList.remove('controls-hidden');
   setLoading(null);
   nowName.textContent = 'Файл не выбран';
   nowName.removeAttribute('title');
@@ -463,32 +462,31 @@ async function togglePip(): Promise<void> {
   }
 }
 
-function scheduleHide(): void {
+function clearHideTimer(): void {
   if (hideTimer !== null) {
     window.clearTimeout(hideTimer);
     hideTimer = null;
   }
-  if (
-    video.paused ||
-    document.body.classList.contains('is-empty') ||
-    !video.getAttribute('src')
-  ) {
-    return;
-  }
+}
+
+function scheduleHide(): void {
+  clearHideTimer();
+  const canHide = shouldAutoHidePlayerUi({
+    playing: !video.paused && !video.ended,
+    empty: document.body.classList.contains('is-empty'),
+    hasSource: Boolean(video.getAttribute('src')),
+  });
+  if (!canHide) return;
   hideTimer = window.setTimeout(() => {
     hideTimer = null;
-    if (
-      !video.paused &&
-      !controlsEl.matches(':hover') &&
-      !videoShell.matches(':focus-within')
-    ) {
-      videoShell.classList.add('controls-hidden');
+    if (!video.paused && !video.ended) {
+      document.body.classList.add('ui-idle');
     }
-  }, 2800);
+  }, IDLE_HIDE_MS);
 }
 
 function showControls(): void {
-  videoShell.classList.remove('controls-hidden');
+  document.body.classList.remove('ui-idle');
   scheduleHide();
 }
 
@@ -588,8 +586,13 @@ speedEl.addEventListener('change', () => {
   if (Number.isFinite(rate) && rate > 0) video.playbackRate = rate;
 });
 
-// Controls auto-hide
-videoShell.addEventListener('pointermove', showControls);
+// UI auto-hide: any pointer/keyboard activity brings the whole player chrome back.
+window.addEventListener('pointermove', () => {
+  if (playlist.active) showControls();
+});
+window.addEventListener('pointerdown', () => {
+  if (playlist.active) showControls();
+});
 videoShell.addEventListener('pointerleave', scheduleHide);
 videoShell.addEventListener('focusin', showControls);
 videoShell.addEventListener('focusout', scheduleHide);
@@ -612,6 +615,7 @@ window.addEventListener('drop', (event) => {
 
 // Keyboard shortcuts
 window.addEventListener('keydown', (event) => {
+  if (playlist.items.length > 0) showControls();
   if (event.defaultPrevented) return;
   const action = shortcutAction(event as unknown as Parameters<typeof shortcutAction>[0]);
   if (!action) return;
