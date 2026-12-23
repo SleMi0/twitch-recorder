@@ -18,6 +18,7 @@ await build({
     background: 'src/background.ts',
     'offscreen/offscreen': 'src/offscreen/offscreen.ts',
     'popup/popup': 'src/popup/popup.ts',
+    player: 'src/player/player.ts',
   },
   outdir: DIST,
   format: 'esm',
@@ -46,6 +47,8 @@ for (const [from, to] of [
   ['src/popup/popup.html', 'popup.html'],
   ['src/popup/popup.css', 'popup.css'],
   ['src/offscreen/offscreen.html', 'offscreen.html'],
+  ['src/player/player.html', 'player.html'],
+  ['src/player/player.css', 'player.css'],
 ]) {
   await cp(from, `${DIST}/${to}`);
 }
@@ -55,4 +58,4 @@ for (const size of [16, 32, 48, 128]) {
 }
 await cp('src/fonts', `${DIST}/fonts`, { recursive: true });
 
-console.log('Build OK: manifest.json, background.js, content.js, popup.js, popup.html, popup.css, offscreen.js, offscreen.html, icons/, fonts/');
+console.log('Build OK: manifest.json, background.js, content.js, popup.js, popup.html, popup.css, offscreen.js, offscreen.html, player.js, player.html, player.css, icons/, fonts/');

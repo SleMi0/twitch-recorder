@@ -146,6 +146,49 @@ interface ChatMessage {
 - Готовый файл: `Downloads/twitch/<channel>-<YYYYMMDD-HHmmss>.webm` (локальное
   время старта).
 
+## Плеер записей (`src/player/`)
+
+Отдельная вкладка расширения `player.html` (`player.ts`, `player.css`,
+бандлится в `dist/player.js`; в popup кнопка `#open-player` открывает
+`chrome.runtime.getURL('player.html')` через `chrome.tabs.create`; новых
+разрешений не требуется). Плеер локальный: CSP extension-страниц
+`script-src 'self'` соблюдается, внешних CDN нет.
+
+- **Выбор файлов:** `showOpenFilePicker({ multiple: true, types: [...] })` с
+  фильтром `.webm`/`.mkv`; при недоступности/ошибке (кроме `AbortError`) —
+  скрытый `<input type=file multiple>`; drag-and-drop на всё окно. Файлы
+  каждый раз выбираются заново, недавние не сохраняются; `File` не копируется.
+- **Плейлист:** `Playlist` (`src/player/playlist.ts`) — in-memory список
+  открытых файлов сессии с уникальными id, выбором, `next/prev` по кругу,
+  удалением; поддерживаются `.webm`, `.mkv` (по расширению или MIME).
+- **WebM-ремюкс:** `remuxWebm` (`src/player/webmRemux.ts`) читает `File`
+  последовательным `BlobReader` (чанки 512 КБ, без загрузки файла в память),
+  парсит EBML/Matroska: Info (TimecodeScale/Duration), Tracks (видео-трек),
+  Clusters (unknown-size, SimpleBlock: track/timecode/keyframe). Если Duration
+  и Cues уже есть — возвращает исходный `File`; иначе собирает новый `Blob`
+  из срезов исходного файла: Info с `Duration`, кластеры с известными
+  размерами, Cues с CuePoint на первый видеокейфрейм каждого кластера
+  (`CueTime`, `CueClusterPosition`, `CueRelativePosition`). Без перекодирования
+  и без копирования payload; прогресс сканирования отдаётся в UI. Это чинит
+  перемотку: сырой MediaRecorder WebM в Chrome имеет `duration=Infinity` и
+  seek завершается `PIPELINE_ERROR_DECODE`.
+- **Управление:** кастомные контролы (`#seek` range 0..1000 с CSS
+  `--played/--buffered`, `#volume`, `#speed`, play/pause, ±5 с, prev/next,
+  PiP, fullscreen на `#video-shell`), клик по видео/центр-кнопке —
+  play/pause, двойной клик — fullscreen; авто-скрытие контролов через 2.8 с
+  при воспроизведении и отсутствии hover/focus; toast для ошибок.
+- **Горячие клавиши:** `shortcutAction` (`src/player/shortcuts.ts`):
+  `Space/K` toggle, `←/→` ±5 с, `J/L` ±10 с, `↑/↓` ±5% громкости, `M` mute,
+  `F` fullscreen, `I` PiP, `N/P` next/prev, `0–9` — доля длительности;
+  игнорируются `Ctrl/Meta/Alt`, поля ввода/select/textarea/contenteditable.
+- **Формат времени/размера:** `formatTime`/`formatBytes`
+  (`src/player/format.ts`): `m:ss` / `h:mm:ss`, `--:--` для
+  NaN/Infinity, русские единицы `Б/КБ/МБ/ГБ/ТБ`.
+- Ограничения: файлы не запоминаются и не копируются; одновременно
+  воспроизводится один файл; ремюкс требует последовательного сканирования
+  файла (для очень больших записей — с индикатором прогресса); `.mp4` не
+  поддерживается (только WebM/MKV).
+
 ## Ключевые решения
 
 - **Автосохранение при завершении стрима (HLS):** `HlsStreamEndTracker`

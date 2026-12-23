@@ -466,6 +466,23 @@ select:focus-visible {
   color: #063326;
 }
 
+.btn-player {
+  padding: 7px 10px 7px 19px;
+  background: rgba(255, 255, 255, 0.045);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #ede5ff;
+}
+
+.btn-player .btn-icon {
+  background: rgba(145, 71, 255, 0.22);
+  color: #dbcaff;
+}
+
+.btn-player:hover:not(:disabled) {
+  background: rgba(145, 71, 255, 0.16);
+  border-color: rgba(185, 156, 255, 0.4);
+}
+
 .btn-ghost {
   color: #ded7ee;
   background: transparent;

@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Плеер записей — Twitch Recorder</title>
+    <link rel="icon" type="image/png" href="icons/icon48.png" />
+    <link rel="stylesheet" href="player.css" />
+  </head>
+  <body class="is-empty">
+    <div class="ambient" aria-hidden="true"></div>
+    <div class="drop-overlay" id="drop-overlay" hidden>
+      <div class="drop-card">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5" />
+          <path d="M4 16.5V18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1.5" />
+        </svg>
+        <span>Отпустите файлы, чтобы открыть в плеере</span>
+      </div>
+    </div>
+    <div class="toast" id="toast" role="alert" hidden></div>
+
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark">
+            <img src="icons/icon48.png" width="36" height="36" alt="" />
+          </div>
+          <div class="brand-copy">
+            <span class="eyebrow">Twitch Recorder</span>
+            <h1>Плеер записей</h1>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="local-pill">Локально · ничего не загружается в сеть</span>
+          <button class="btn btn-primary" id="open-files" type="button">
+            <span class="btn-label">Открыть файлы</span>
+            <span class="btn-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7Z" />
+                <path d="M12 11v5m0 0-2-2m2 2 2-2" />
+              </svg>
+            </span>
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="stage-card" aria-label="Плеер">
+          <div class="video-shell" id="video-shell">
+            <video id="video" playsinline preload="metadata"></video>
+
+            <div class="empty-state" id="empty-state">
+              <div class="empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="5" width="18" height="14" rx="4" />
+                  <path d="m10 9.5 5 2.5-5 2.5v-5Z" fill="currentColor" stroke="none" />
+                </svg>
+              </div>
+              <h2>Откройте запись Twitch</h2>
+              <p>Перетащите <strong>.webm</strong> или <strong>.mkv</strong> в окно — или выберите файлы на компьютере.<br />Файлы не копируются и не отправляются в сеть.</p>
+              <button class="btn btn-primary" id="empty-open" type="button">
+                <span class="btn-label">Выбрать файлы</span>
+                <span class="btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 5v14m0 0 5-5m-5 5-5-5" />
+                  </svg>
+                </span>
+              </button>
+              <div class="empty-shortcuts">
+                <span><kbd>Space</kbd> плей</span>
+                <span><kbd>←</kbd><kbd>→</kbd> ±5 с</span>
+                <span><kbd>F</kbd> фуллскрин</span>
+              </div>
+            </div>
+
+            <div class="loading-cover" id="loading-cover" hidden>
+              <div class="spinner" aria-hidden="true"></div>
+              <span id="loading-text">Подготовка файла…</span>
+            </div>
+
+            <button class="center-play" id="center-play" type="button" aria-label="Воспроизвести">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5Z" /></svg>
+            </button>
+
+            <div class="controls" id="controls">
+              <div class="timeline-row">
+                <span class="time" id="time-current">0:00</span>
+                <input class="seek" id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Позиция воспроизведения" />
+                <span class="time" id="time-duration">--:--</span>
+              </div>
+              <div class="control-row">
+                <div class="control-group">
+                  <button class="icon-btn" id="btn-prev" type="button" title="Предыдущий файл (P)" aria-label="Предыдущий файл">
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h2v14H7V5Zm3.5 7L17 5.5v13L10.5 12Z" /></svg>
+                  </button>
+                  <button class="icon-btn" id="btn-back" type="button" title="Назад на 5 с (←)" aria-label="Назад на 5 секунд">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M11 5 6 9.5 11 14" />
+                      <path d="M6.5 9.5H14a5 5 0 0 1 0 10h-1" />
+                    </svg>
+                  </button>
+                  <button class="icon-btn primary" id="btn-play" type="button" title="Плей / пауза (Space)" aria-label="Плей или пауза">
+                    <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5Z" /></svg>
+                    <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7V5Zm6.5 0H17v14h-3.5V5Z" /></svg>
+                  </button>
+                  <button class="icon-btn" id="btn-forward" type="button" title="Вперёд на 5 с (→)" aria-label="Вперёд на 5 секунд">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m13 5 5 4.5L13 14" />
+                      <path d="M17.5 9.5H10a5 5 0 0 0 0 10h1" />
+                    </svg>
+                  </button>
+                  <button class="icon-btn" id="btn-next" type="button" title="Следующий файл (N)" aria-label="Следующий файл">
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15 5h2v14h-2V5ZM7 5.5 13.5 12 7 18.5v-13Z" /></svg>
+                  </button>
+                </div>
+                <div class="control-group right">
+                  <div class="volume-wrap">
+                    <button class="icon-btn" id="btn-mute" type="button" title="Звук (M)" aria-label="Включить или выключить звук">
+                      <svg class="icon-volume" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M4 9.5v5h3.5L12 18V6L7.5 9.5H4Z" fill="currentColor" stroke="none" />
+                        <path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11" />
+                      </svg>
+                      <svg class="icon-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M4 9.5v5h3.5L12 18V6L7.5 9.5H4Z" fill="currentColor" stroke="none" />
+                        <path d="m16 9.5 5 5m0-5-5 5" />
+                      </svg>
+                    </button>
+                    <input class="volume" id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Громкость" />
+                  </div>
+                  <label class="speed-wrap" title="Скорость воспроизведения">
+                    <span class="sr-only">Скорость</span>
+                    <select id="speed" aria-label="Скорость воспроизведения">
+                      <option value="0.25">0.25×</option>
+                      <option value="0.5">0.5×</option>
+                      <option value="0.75">0.75×</option>
+                      <option value="1" selected>1×</option>
+                      <option value="1.25">1.25×</option>
+                      <option value="1.5">1.5×</option>
+                      <option value="2">2×</option>
+                    </select>
+                  </label>
+                  <button class="icon-btn" id="btn-pip" type="button" title="Картинка в картинке (I)" aria-label="Картинка в картинке">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="3" y="5" width="18" height="14" rx="3" />
+                      <rect x="12" y="11" width="7" height="5" rx="1.2" fill="currentColor" stroke="none" />
+                    </svg>
+                  </button>
+                  <button class="icon-btn" id="btn-fullscreen" type="button" title="Во весь экран (F)" aria-label="Во весь экран">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="stage-footer">
+            <div class="now-playing">
+              <span class="now-label">Сейчас</span>
+              <span class="now-name" id="now-name">Файл не выбран</span>
+            </div>
+            <div class="meta-chips">
+              <span class="chip" id="chip-size" hidden></span>
+              <span class="chip" id="chip-resolution" hidden></span>
+              <span class="chip chip-hint">Space — плей · J/L — 10 с · N/P — файлы</span>
+            </div>
+          </div>
+        </section>
+
+        <aside class="playlist-card" aria-label="Плейлист">
+          <header class="playlist-head">
+            <div>
+              <span class="eyebrow">Текущая сессия</span>
+              <h2>Плейлист</h2>
+            </div>
+            <span class="count-chip" id="playlist-count">0</span>
+          </header>
+          <div class="playlist-empty" id="playlist-empty">
+            Здесь появятся открытые файлы. Можно выбрать несколько сразу или перетащить их в окно.
+          </div>
+          <ul class="playlist" id="playlist"></ul>
+          <footer class="playlist-foot">Ничего не сохраняется между сессиями</footer>
+        </aside>
+      </main>
+
+      <input id="file-input" type="file" accept=".webm,.mkv,video/webm,video/x-matroska" multiple hidden />
+    </div>
+
+    <script type="module" src="player.js"></script>
+  </body>
+</html>

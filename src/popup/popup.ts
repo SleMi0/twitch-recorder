@@ -14,6 +14,7 @@ const actionsEl = document.getElementById('actions');
 const hlsChannelEl = document.getElementById('hls-channel') as HTMLInputElement | null;
 const qualityEl = document.getElementById('quality') as HTMLSelectElement | null;
 const chatPlacementEl = document.getElementById('chat-placement') as HTMLSelectElement | null;
+const openPlayerBtn = document.getElementById('open-player') as HTMLButtonElement | null;
 
 if (!statusEl || !timerEl || !actionsEl) {
   throw new Error('Popup markup is incomplete');
@@ -152,6 +153,10 @@ async function runAction(action: ActionName): Promise<void> {
     await sendToBackground<OkResponse>({ target: 'background', type: 'DISCARD' });
   }
 }
+
+openPlayerBtn?.addEventListener('click', () => {
+  void chrome.tabs.create({ url: chrome.runtime.getURL('player.html') });
+});
 
 actionsNode.addEventListener('click', (event) => {
   const target = event.target as HTMLElement | null;
