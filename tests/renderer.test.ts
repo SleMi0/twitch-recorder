@@ -87,9 +87,9 @@ describe('drawOverlay', () => {
     expect(gradients).toHaveLength(2);
     expect(gradients[0].args).toEqual([expectedX, expectedY, expectedX, expectedY + height]);
     expect(gradients[0].stops.map((s) => s[1])).toEqual([
-      'rgba(16, 15, 28, 0.42)',
-      'rgba(10, 10, 18, 0.52)',
-      'rgba(6, 7, 13, 0.64)',
+      'rgba(16, 15, 28, 0.75)',
+      'rgba(10, 10, 18, 0.85)',
+      'rgba(6, 7, 13, 0.92)',
     ]);
     expect(ops.find((o) => o.op === 'fill')?.style).toBe(gradients[0]);
     expect(ops.find((o) => o.op === 'stroke')).toMatchObject({
@@ -291,6 +291,30 @@ describe('drawOverlay', () => {
     drawOverlay(fallback.ctx as any, cfg, blocks, (src) => (src.includes('anim.gif') ? null : staticBmp), 400, 300);
     expect(fallback.ctx.drawImage).toHaveBeenCalledWith(staticBmp, expect.any(Number), expect.any(Number), 9, 9);
     expect(fallback.ctx.createPattern).toHaveBeenCalledWith(staticBmp, 'repeat');
+  });
+
+  it('draws 7TV emotes larger than native ones while keeping badges compact', () => {
+    const { ctx } = fakeCtx();
+    const bitmap = { width: 64, height: 64 } as unknown as ImageBitmap;
+    const blocks: OverlayBlock[] = [{
+      id: 'e1',
+      width: 200,
+      opacity: 1,
+      lines: [{
+        width: 150,
+        height: 14,
+        tokens: [
+          { type: 'text', text: 'a', color: '#fff' },
+          { type: 'emote', alt: 'KEKW', src: 'https://cdn.7tv.app/emote/k1/2x.webp' },
+          { type: 'emote', alt: 'Kappa', src: 'https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/1.0' },
+          { type: 'emote', alt: 'Mod', src: 'https://cdn.7tv.app/badge/b/2x_static.webp', badge: true },
+        ],
+      }],
+    }];
+    drawOverlay(ctx as any, cfg, blocks, () => bitmap, 400, 300);
+    const sizes = ctx.drawImage.mock.calls.map((call: any[]) => call[3]);
+    // 7TV emote: round(10 * 1.35) = 14; native: 10; badge: round(10 * 0.92) = 9
+    expect(sizes).toEqual([14, 10, 9]);
   });
 
   it('detects blocks that contain animated 7TV paints or badges', () => {

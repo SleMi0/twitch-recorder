@@ -44,10 +44,18 @@ describe('layoutOverlay', () => {
     expect(blocks.reduce((n, b) => n + b.lines.length, 0)).toBe(3);
   });
 
-  it('measures emotes as fontSize squares', () => {
+  it('measures emotes as fontSize squares, except larger 7TV emotes', () => {
     const m: ChatMessage = { id: 'e', ts: 1, author: 'a', color: '#fff', parts: [{ type: 'emote', alt: 'Kappa', src: 'https://x/k' }] };
     const [block] = layoutOverlay([m], 1, cfg, measure);
     expect(block.lines[0].width).toBe(measure('a: ', 10) + 10);
+    const sevenTv: ChatMessage = {
+      id: 'e7', ts: 1, author: 'a', color: '#fff',
+      parts: [{ type: 'emote', alt: 'KEKW', src: 'https://cdn.7tv.app/emote/k1/2x.webp' }],
+    };
+    const [block7] = layoutOverlay([sevenTv], 1, cfg, measure);
+    const box = Math.round(10 * 1.35);
+    expect(box).toBe(14);
+    expect(block7.lines[0].width).toBe(measure('a: ', 10) + box);
   });
 
   it('falls back to alt text width when an emote is unavailable', () => {

@@ -2,6 +2,7 @@ import type { PaintLayer, PaintStop } from '../shared/types';
 import type { OverlayConfig } from './config';
 import { overlayBlockGap, overlayFont, overlayInnerPad } from './config';
 import type { OverlayBlock, OverlayToken } from './layout';
+import { emoteBoxSize } from './emoteMetrics';
 import { panelRect, type ChatPlacement } from './placement';
 
 export type OverlayImage = ImageBitmap | HTMLImageElement;
@@ -16,9 +17,9 @@ interface CachedWidth {
 // was unnecessary canvas work.
 const tokenWidths = new WeakMap<OverlayToken, CachedWidth>();
 
-const PANEL_TOP = 'rgba(16, 15, 28, 0.42)';
-const PANEL_MID = 'rgba(10, 10, 18, 0.52)';
-const PANEL_BOTTOM = 'rgba(6, 7, 13, 0.64)';
+const PANEL_TOP = 'rgba(16, 15, 28, 0.75)';
+const PANEL_MID = 'rgba(10, 10, 18, 0.85)';
+const PANEL_BOTTOM = 'rgba(6, 7, 13, 0.92)';
 const PANEL_BORDER = 'rgba(255, 255, 255, 0.12)';
 const ACCENT_START = 'rgba(145, 70, 255, 0.95)';
 const ACCENT_MID = 'rgba(255, 92, 154, 0.55)';
@@ -361,9 +362,15 @@ export function drawOverlay(
           const bitmap =
             (token.animatedSrc ? getEmote(token.animatedSrc) : null) ?? getEmote(token.src);
           if (bitmap) {
-            const size = Math.round(cfg.fontSize * 1.04);
-            ctx.drawImage(bitmap, tx, ty + Math.round((cfg.fontSize - size) / 2), size, size);
-            tx += cfg.fontSize;
+            const size = emoteBoxSize(cfg, token.src);
+            ctx.drawImage(
+              bitmap,
+              tx,
+              ty + Math.round((cfg.fontSize - size) / 2),
+              size,
+              size,
+            );
+            tx += size;
           } else if (token.alt) {
             ctx.lineWidth = strokeWidth;
             ctx.strokeStyle = strokeColor;

@@ -145,6 +145,14 @@ function cornerRegion(
 export const BOTTOM_WEBCAM_MIN_MOTION = 1.2;
 /** Relative share of the busiest corner needed for a bottom webcam flag. */
 export const BOTTOM_WEBCAM_MOTION_RATIO = 0.12;
+/**
+ * A small inset webcam (e.g. the channel streamer in the bottom corner) can
+ * cover only a tiny part of the corner region, so its averaged motion gets
+ * diluted. A local cluster of persistent motion is also treated as a webcam.
+ */
+export const BOTTOM_WEBCAM_HOT_MOTION = 3;
+export const BOTTOM_WEBCAM_HOT_FRACTION = 0.04;
+export const BOTTOM_WEBCAM_HOT_MIN_MEAN = 0.25;
 
 /**
  * Busyness per corner = 4 * rolling motion + spatial edge detail.
@@ -182,12 +190,20 @@ export function computeCornerAnalysis(
     'top-right': 0,
     'top-left': 0,
   };
+  const hot: Record<ChatPlacement, number> = {
+    'bottom-right': 0,
+    'bottom-left': 0,
+    'top-right': 0,
+    'top-left': 0,
+  };
   const hasMotionMap = motionMap.length === luma.length;
 
   for (const placement of PLACEMENT_ORDER) {
     const region = cornerRegion(placement, width, height, panelWidthFraction, panelHeightFraction);
+    const bottom = isBottomPlacement(placement);
     let spatial = 0;
     let motionSum = 0;
+    let hotCount = 0;
     let count = 0;
     for (let y = region.y0; y < region.y0 + region.height; y++) {
       for (let x = region.x0; x < region.x0 + region.width; x++) {
@@ -195,12 +211,16 @@ export function computeCornerAnalysis(
         const v = luma[i];
         if (x + 1 < width) spatial += Math.abs(luma[i + 1] - v);
         if (y + 1 < height) spatial += Math.abs(luma[i + width] - v);
-        if (hasMotionMap) motionSum += motionMap[i];
+        if (hasMotionMap) {
+          motionSum += motionMap[i];
+          if (bottom && motionMap[i] >= BOTTOM_WEBCAM_HOT_MOTION) hotCount++;
+        }
         count++;
       }
     }
     if (count === 0) continue;
     motion[placement] = motionSum / count;
+    hot[placement] = hotCount / count;
     scores[placement] = (spatial + motionWeight * motionSum) / count;
   }
 
@@ -220,7 +240,11 @@ export function computeCornerAnalysis(
     if (maxMotion <= 0) {
       webcam[placement] = false;
     } else if (isBottomPlacement(placement)) {
-      webcam[placement] = motion[placement] >= bottomThreshold;
+      const sustained = motion[placement] >= bottomThreshold;
+      const localized =
+        hot[placement] >= BOTTOM_WEBCAM_HOT_FRACTION &&
+        motion[placement] >= BOTTOM_WEBCAM_HOT_MIN_MEAN;
+      webcam[placement] = sustained || localized;
     } else {
       webcam[placement] = motion[placement] >= topThreshold;
     }

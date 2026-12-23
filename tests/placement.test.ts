@@ -148,6 +148,31 @@ describe('computeCornerAnalysis', () => {
     expect(res.webcam['top-left']).toBe(true);
   });
 
+  it('flags a small moving streamer webcam in a bottom corner even when its average motion is low', () => {
+    const f = frame(40, 30, 50);
+    const motion = new Float32Array(40 * 30);
+    // top corners are a busy movie/game: motion 12
+    for (let y = 0; y < 12; y++) {
+      for (let x = 0; x < 40; x++) motion[y * 40 + x] = 12;
+    }
+    // a small inset webcam in bottom-right: only 16 of 240 corner pixels move (6.7%)
+    for (let y = 26; y < 28; y++) {
+      for (let x = 32; x < 40; x++) motion[y * 40 + x] = 6;
+    }
+    const res = computeCornerAnalysis(f, motion, 0.5, 0.4);
+    expect(res.motion['bottom-right']).toBeLessThan(1);
+    expect(res.webcam['bottom-right']).toBe(true);
+    expect(res.webcam['bottom-left']).toBe(false);
+  });
+
+  it('does not flag isolated compression noise in a static bottom corner', () => {
+    const f = frame(40, 30, 50);
+    const motion = new Float32Array(40 * 30);
+    motion[29 * 40 + 39] = 5; // a single noisy pixel
+    const res = computeCornerAnalysis(f, motion, 0.5, 0.4);
+    expect(res.webcam['bottom-right']).toBe(false);
+  });
+
   it('does not flag a perfectly static bottom corner as a webcam', () => {
     const f = frame(40, 30, 50);
     const res = computeCornerAnalysis(f, new Float32Array(40 * 30), 0.5, 0.4);

@@ -1,5 +1,6 @@
 import type { ChatMessage, NickPaint } from '../shared/types';
 import type { OverlayConfig } from './config';
+import { emoteBoxSize } from './emoteMetrics';
 
 export type OverlayToken =
   | { type: 'text'; text: string; color: string; paint?: NickPaint }
@@ -102,7 +103,10 @@ function wrapMessage(
   for (const part of msg.parts) {
     if (part.type === 'emote') {
       if (hasEmote(part.src)) {
-        pushAtom({ type: 'emote', alt: part.alt, src: part.src }, cfg.fontSize);
+        pushAtom(
+          { type: 'emote', alt: part.alt, src: part.src },
+          emoteBoxSize(cfg, part.src),
+        );
       } else if (part.alt.trim() !== '') {
         pushText(part.alt, '#ffffff');
       }
