@@ -11,7 +11,12 @@ const cfg: OverlayConfig = {
 
 function fakeCtx(opts: { roundRect?: boolean } = {}) {
   const gradients: Array<{ args: number[]; stops: Array<[number, string]> }> = [];
-  const ops: Array<{ op: string; style?: unknown; args?: unknown[] }> = [];
+  const ops: Array<{
+    op: string;
+    style?: unknown;
+    args?: unknown[];
+    shadow?: { color: unknown; blur: number; offsetX: number; offsetY: number };
+  }> = [];
   const ctx: any = {
     canvas: { width: 400, height: 300 },
     font: '',
@@ -35,7 +40,19 @@ function fakeCtx(opts: { roundRect?: boolean } = {}) {
     strokeRect: vi.fn((...args: unknown[]) => ops.push({ op: 'strokeRect', style: ctx.strokeStyle, args })),
     drawImage: vi.fn(),
     strokeText: vi.fn(),
-    fillText: vi.fn((...args: unknown[]) => ops.push({ op: 'fillText', style: ctx.fillStyle, args })),
+    fillText: vi.fn((...args: unknown[]) =>
+      ops.push({
+        op: 'fillText',
+        style: ctx.fillStyle,
+        args,
+        shadow: {
+          color: ctx.shadowColor,
+          blur: ctx.shadowBlur,
+          offsetX: ctx.shadowOffsetX,
+          offsetY: ctx.shadowOffsetY,
+        },
+      }),
+    ),
     measureText: vi.fn((text: string) => ({ width: text.length * 10 })),
     createLinearGradient: vi.fn((...args: number[]) => {
       const gradient = {
@@ -47,7 +64,7 @@ function fakeCtx(opts: { roundRect?: boolean } = {}) {
       return gradient;
     }),
     createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
-    createPattern: vi.fn(() => ({})),
+    createPattern: vi.fn(() => ({ setTransform: vi.fn() })),
   };
   if (opts.roundRect !== false) ctx.roundRect = vi.fn();
   return { ctx, gradients, ops };
@@ -197,6 +214,41 @@ describe('drawOverlay', () => {
     drawOverlay(ctx as any, cfg, blocks, () => null, 400, 300);
     const alice = ops.filter((o) => o.op === 'fillText' && o.args?.[0] === 'Alice');
     expect(alice.map((o) => o.style)).toEqual(['#ff0000', '#00ff00', '#112233']);
+    // 7TV shadow offsets/blur are CSS pixels (scale 1:1), not multiples of fontSize.
+    expect(alice[0].shadow).toMatchObject({ blur: 0.1, offsetX: 0, offsetY: 0 });
+    expect(alice[1].shadow).toMatchObject({ blur: 0.2, offsetX: 1, offsetY: 1 });
+  });
+
+  it('stretches 7TV image paint layers across the whole token box', () => {
+    const { ctx, gradients } = fakeCtx();
+    const bitmap = { width: 20, height: 10 } as unknown as ImageBitmap;
+    const pattern = { setTransform: vi.fn() };
+    ctx.createPattern.mockReturnValue(pattern);
+    const blocks: OverlayBlock[] = [{
+      id: 'img',
+      width: 200,
+      opacity: 1,
+      lines: [{
+        width: 150,
+        height: 14,
+        tokens: [{
+          type: 'text',
+          text: 'Nick',
+          color: '#fff',
+          paint: {
+            layers: [{ type: 'image', images: ['https://cdn.7tv.app/paint/p/1x_static.webp'], opacity: 1 }],
+            shadows: [],
+          },
+        }],
+      }],
+    }];
+    drawOverlay(ctx as any, cfg, blocks, (src) => (src.includes('paint') ? bitmap : null), 400, 300);
+    expect(pattern.setTransform).toHaveBeenCalledTimes(1);
+    const matrix = pattern.setTransform.mock.calls[0][0];
+    expect(matrix).toMatchObject({ a: 2, b: 0, c: 0, d: 1 }); // 40px text width / 20px image, 10px height
+    expect(typeof matrix.e).toBe('number');
+    expect(typeof matrix.f).toBe('number');
+    void gradients;
   });
 
   it('prefers animated GIF image layers and badges, falling back to static images', () => {

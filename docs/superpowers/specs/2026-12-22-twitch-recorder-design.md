@@ -220,10 +220,13 @@ interface ChatMessage {
   к сообщению и инвалидирует раскладку. Рендерер: единая ширина колонки
   для всех видимых сообщений (выровненные края), промежутки между блоками,
   скруглённый фон, бейджи 0.92×fontSize, emote 1.04×fontSize. Для ника:
-  сначала рисуется каждый `shadow` (цвет, blur, offset — свечение/тень), затем
-  слои paint по порядку с учётом `opacity`; image-слои используют
-  `createPattern` (паттерн), gradient-слои — CanvasGradient (с развёрткой
-  repeating-стопов). `AnimatedImageCache` (`src/overlay/animatedImageCache.ts`)
+  сначала рисуется каждый `shadow` (цвет, blur, offset — свечение/тень; значения
+  используются как CSS-пиксели, как в официальном рендерере 7TV
+  `drop-shadow(... ${offsetX}px ${offsetY}px ${blur}px)`, без умножения на
+  `fontSize`), затем слои paint по порядку с учётом `opacity`; image-слои
+  растягиваются одним тайлом на весь бокс токена (`CanvasPattern.setTransform`,
+  аналог `background-size: 100% 100%`), gradient-слои — CanvasGradient (с
+  развёрткой repeating-стопов). `AnimatedImageCache` (`src/overlay/animatedImageCache.ts`)
   + собственный GIF-декодер (`src/overlay/gif.ts`: LZW, прозрачность,
   interlace, disposal 0–3) декодируют анимированные GIF в кадры
   `ImageBitmap` (LRU-кэш до 32 записей, декодирование в очереди с yield между

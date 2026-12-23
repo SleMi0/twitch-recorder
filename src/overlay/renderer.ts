@@ -102,7 +102,41 @@ function layerFill(
       const image = getEmote(url);
       if (!image) continue;
       try {
-        return ctx.createPattern(image, 'repeat');
+        const pattern = ctx.createPattern(image, 'repeat');
+        if (!pattern) continue;
+        // 7TV renders image layers with background-size: 100% 100%; stretch one
+        // tile over the whole token box instead of repeating the raw 96x32 tile.
+        let imgWidth = 0;
+        let imgHeight = 0;
+        if ('naturalWidth' in image) {
+          imgWidth = image.naturalWidth;
+          imgHeight = image.naturalHeight;
+        }
+        if (!imgWidth || !imgHeight) {
+          imgWidth = image.width;
+          imgHeight = image.height;
+        }
+        if (
+          imgWidth > 0 &&
+          imgHeight > 0 &&
+          width > 0 &&
+          height > 0 &&
+          typeof pattern.setTransform === 'function'
+        ) {
+          try {
+            pattern.setTransform({
+              a: width / imgWidth,
+              b: 0,
+              c: 0,
+              d: height / imgHeight,
+              e: x,
+              f: y,
+            });
+          } catch {
+            // keep the default pattern transform
+          }
+        }
+        return pattern;
       } catch {
         // try the next candidate
       }
@@ -135,9 +169,12 @@ function fillTextWithPaint(
     ctx.globalAlpha = clamp01(blockOpacity);
     ctx.fillStyle = shadow.color;
     ctx.shadowColor = shadow.color;
-    ctx.shadowBlur = Math.max(0, shadow.blur * cfg.fontSize);
-    ctx.shadowOffsetX = shadow.offsetX * cfg.fontSize;
-    ctx.shadowOffsetY = shadow.offsetY * cfg.fontSize;
+    // 7TV paint shadows are CSS pixels (the official renderer emits
+    // drop-shadow(... ${offsetX}px ${offsetY}px ${blur}px) as-is). Multiplying
+    // them by fontSize shifted shadows by ~26px and drew ghost copies of nicks.
+    ctx.shadowBlur = Math.max(0, shadow.blur);
+    ctx.shadowOffsetX = shadow.offsetX;
+    ctx.shadowOffsetY = shadow.offsetY;
     ctx.fillText(text, x, y);
     ctx.restore();
   }
