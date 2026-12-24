@@ -1,3 +1,5 @@
+import type { ChannelLiveness } from '../shared/channel';
+
 const TWITCH_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
 const PLAYBACK_TOKEN_HASH = 'ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9';
 
@@ -6,16 +8,26 @@ export interface HlsSource {
   playlistUrl: string;
 }
 
-interface TokenResult {
+export interface TokenResult {
   signature?: string;
   value?: string;
 }
 
-async function requestPlaybackToken(
+export type PlaybackTokenAttempt =
+  | { kind: 'token'; token: TokenResult }
+  | { kind: 'offline' }
+  | { kind: 'error' };
+
+/**
+ * Requests a live PlaybackAccessToken and classifies the outcome:
+ * `token` – channel is live; `offline` – Twitch answered OK without a token;
+ * `error` – network/HTTP failure (liveness unknown).
+ */
+export async function requestPlaybackTokenAttempt(
   login: string,
   fetchFn: typeof fetch,
   oauthToken?: string,
-): Promise<TokenResult | null> {
+): Promise<PlaybackTokenAttempt> {
   const headers: Record<string, string> = {
     'Client-ID': TWITCH_CLIENT_ID,
     'Content-Type': 'application/json',
@@ -26,31 +38,68 @@ async function requestPlaybackToken(
     headers.Authorization = `OAuth ${oauthToken}`;
   }
 
-  const response = await fetchFn('https://gql.twitch.tv/gql', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      operationName: 'PlaybackAccessToken',
-      variables: {
-        isLive: true,
-        login,
-        isVod: false,
-        vodID: '',
-        playerType: 'embed',
-        platform: 'site',
-      },
-      extensions: {
-        persistedQuery: { version: 1, sha256Hash: PLAYBACK_TOKEN_HASH },
-      },
-    }),
-  });
-  if (!response.ok) return null;
-  const data = (await response.json()) as {
-    data?: { streamPlaybackAccessToken?: TokenResult | null };
-  };
-  const token = data.data?.streamPlaybackAccessToken;
-  if (!token?.signature || !token.value) return null;
-  return token;
+  try {
+    const response = await fetchFn('https://gql.twitch.tv/gql', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        operationName: 'PlaybackAccessToken',
+        variables: {
+          isLive: true,
+          login,
+          isVod: false,
+          vodID: '',
+          playerType: 'embed',
+          platform: 'site',
+        },
+        extensions: {
+          persistedQuery: { version: 1, sha256Hash: PLAYBACK_TOKEN_HASH },
+        },
+      }),
+    });
+    if (!response.ok) return { kind: 'error' };
+    const data = (await response.json()) as {
+      data?: { streamPlaybackAccessToken?: TokenResult | null };
+    };
+    const token = data.data?.streamPlaybackAccessToken;
+    if (!token?.signature || !token.value) return { kind: 'offline' };
+    return { kind: 'token', token };
+  } catch {
+    return { kind: 'error' };
+  }
+}
+
+async function requestPlaybackToken(
+  login: string,
+  fetchFn: typeof fetch,
+  oauthToken?: string,
+): Promise<TokenResult | null> {
+  const attempt = await requestPlaybackTokenAttempt(login, fetchFn, oauthToken);
+  return attempt.kind === 'token' ? attempt.token : null;
+}
+
+/**
+ * Lightweight liveness check for auto-record: uses the same
+ * PlaybackAccessToken request as HLS playback. Falls back to an anonymous
+ * request when the OAuth attempt fails, like resolveHlsSource.
+ */
+export async function checkChannelLive(
+  channel: string,
+  fetchFn: typeof fetch = fetch,
+  oauthToken?: string,
+): Promise<ChannelLiveness> {
+  const login = channel.trim().toLowerCase();
+  const attempts = oauthToken ? [oauthToken, undefined] : [undefined];
+  let sawOffline = false;
+  let sawError = false;
+  for (const token of attempts) {
+    const attempt = await requestPlaybackTokenAttempt(login, fetchFn, token);
+    if (attempt.kind === 'token') return 'live';
+    if (attempt.kind === 'offline') sawOffline = true;
+    else sawError = true;
+  }
+  if (sawOffline) return 'offline';
+  return sawError ? 'unknown' : 'offline';
 }
 
 /**

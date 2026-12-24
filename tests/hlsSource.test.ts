@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { resolveHlsSource } from '../src/recorder/hlsSource';
+import { checkChannelLive, resolveHlsSource } from '../src/recorder/hlsSource';
 
 function tokenResponse(signature = 'sig value', value = '{"channel":"shroud"}') {
   return new Response(
@@ -71,5 +71,51 @@ describe('resolveHlsSource', () => {
     await expect(resolveHlsSource('shroud', httpError as unknown as typeof fetch)).rejects.toThrow(
       'Канал не в эфире или Twitch не выдал токен',
     );
+  });
+});
+
+describe('checkChannelLive', () => {
+  it('reports live when a playback token is returned', async () => {
+    const fetchMock = vi.fn(async () => tokenResponse());
+    await expect(checkChannelLive('Shroud', fetchMock as unknown as typeof fetch)).resolves.toBe('live');
+  });
+
+  it('reports offline when Twitch responds without a token', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: {} }), { status: 200 }));
+    await expect(checkChannelLive('offline', fetchMock as unknown as typeof fetch)).resolves.toBe('offline');
+  });
+
+  it('falls back to an anonymous check when the OAuth attempt fails', async () => {
+    const authHeaders: Array<string | null> = [];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      authHeaders.push(headers.Authorization ?? null);
+      if (headers.Authorization) return new Response('unauthorized', { status: 401 });
+      return tokenResponse();
+    });
+    await expect(
+      checkChannelLive('shroud', fetchMock as unknown as typeof fetch, 'expired'),
+    ).resolves.toBe('live');
+    expect(authHeaders).toEqual(['OAuth expired', null]);
+  });
+
+  it('returns live when the anonymous fallback finds a token after an offline OAuth response', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      if (headers.Authorization) return new Response(JSON.stringify({ data: {} }), { status: 200 });
+      return tokenResponse();
+    });
+    await expect(
+      checkChannelLive('shroud', fetchMock as unknown as typeof fetch, 'expired'),
+    ).resolves.toBe('live');
+  });
+
+  it('returns unknown on network or HTTP errors without a conclusive answer', async () => {
+    const networkError = vi.fn(async () => {
+      throw new Error('network down');
+    });
+    await expect(checkChannelLive('shroud', networkError as unknown as typeof fetch)).resolves.toBe('unknown');
+    const httpError = vi.fn(async () => new Response('no', { status: 503 }));
+    await expect(checkChannelLive('shroud', httpError as unknown as typeof fetch)).resolves.toBe('unknown');
   });
 });
