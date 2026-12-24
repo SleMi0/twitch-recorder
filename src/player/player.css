@@ -101,12 +101,6 @@ select {
   gap: 16px;
   height: 100vh;
   padding: 18px 24px 22px;
-  transition: padding 0.55s var(--ease), gap 0.55s var(--ease);
-}
-
-body.ui-idle .app {
-  gap: 0;
-  padding: 0;
 }
 
 /* Header */
@@ -116,16 +110,6 @@ body.ui-idle .app {
   justify-content: space-between;
   gap: 18px;
   flex: 0 0 auto;
-  max-height: 80px;
-  overflow: hidden;
-  transition: max-height 0.55s var(--ease), opacity 0.35s ease, transform 0.5s var(--ease);
-}
-
-body.ui-idle .topbar {
-  max-height: 0;
-  opacity: 0;
-  transform: translateY(-10px);
-  pointer-events: none;
 }
 
 .brand {
@@ -264,12 +248,6 @@ h1 {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 348px;
   gap: 16px;
-  transition: grid-template-columns 0.55s var(--ease), gap 0.55s var(--ease);
-}
-
-body.ui-idle .workspace {
-  grid-template-columns: minmax(0, 1fr) 0px;
-  gap: 0;
 }
 
 .stage-card,
@@ -292,14 +270,6 @@ body.ui-idle .workspace {
   flex-direction: column;
   gap: 11px;
   padding: 13px 13px 11px;
-  transition: padding 0.5s var(--ease), gap 0.5s var(--ease), border-radius 0.5s var(--ease), border-color 0.5s var(--ease);
-}
-
-body.ui-idle .stage-card {
-  padding: 0;
-  gap: 0;
-  border-color: transparent;
-  border-radius: 0;
 }
 
 .video-shell {
@@ -310,11 +280,9 @@ body.ui-idle .stage-card {
   overflow: hidden;
   background: #020205;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.055), inset 0 -60px 80px -60px rgba(0, 0, 0, 0.8);
-  transition: border-radius 0.5s var(--ease);
 }
 
 body.ui-idle .video-shell {
-  border-radius: 0;
   cursor: none;
 }
 
@@ -484,8 +452,7 @@ kbd {
 }
 
 body.is-empty .center-play,
-body.is-playing .center-play,
-body.ui-idle .center-play {
+body.is-playing .center-play {
   opacity: 0;
   pointer-events: none;
 }
@@ -799,15 +766,6 @@ body.is-muted #btn-mute .icon-muted {
   gap: 14px;
   padding: 0 4px 0 6px;
   min-width: 0;
-  max-height: 44px;
-  overflow: hidden;
-  transition: max-height 0.5s var(--ease), opacity 0.3s ease;
-}
-
-body.ui-idle .stage-footer {
-  max-height: 0;
-  opacity: 0;
-  pointer-events: none;
 }
 
 .now-playing {
@@ -865,16 +823,6 @@ body.ui-idle .stage-footer {
   gap: 12px;
   padding: 18px 14px 12px 16px;
   overflow: hidden;
-  transition: opacity 0.35s ease, transform 0.5s var(--ease), padding 0.5s var(--ease), border-color 0.4s ease;
-}
-
-body.ui-idle .playlist-card {
-  opacity: 0;
-  transform: translateX(24px);
-  pointer-events: none;
-  padding-left: 0;
-  padding-right: 0;
-  border-color: transparent;
 }
 
 .playlist-head {
