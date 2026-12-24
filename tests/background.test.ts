@@ -17,9 +17,10 @@ interface Harness {
   state: () => Promise<any>;
   startRecording: (tabId?: number, channel?: string, extra?: Record<string, unknown>) => Promise<any>;
   setTwitchAuthToken: (token: string | null) => void;
-  setChannelLive: (mode: 'live' | 'offline' | 'error') => void;
+  setChannelLive: (mode: 'live' | 'offline' | 'error' | 'slow') => void;
   emitAlarm: (name: string) => void;
   emitStartup: () => void;
+  gqlCalls: () => number;
   localStorage: () => Record<string, any>;
   setLocal: (obj: Record<string, any>) => void;
   alarms: () => Map<string, any>;
@@ -46,7 +47,8 @@ async function createHarness(): Promise<Harness> {
   const alarmListeners: Listener[] = [];
   const installedListeners: Listener[] = [];
   const startupListeners: Listener[] = [];
-  let liveMode: 'live' | 'offline' | 'error' = 'offline';
+  let liveMode: 'live' | 'offline' | 'error' | 'slow' = 'offline';
+  let gqlCallCount = 0;
   const sentToTabs: Harness['sentToTabs'] = [];
   const downloads: Harness['downloads'] = [];
   const offscreenMessages: any[] = [];
@@ -151,8 +153,10 @@ async function createHarness(): Promise<Harness> {
   (globalThis as any).fetch = async (input: any) => {
     const url = typeof input === 'string' ? input : String(input?.url ?? input);
     if (url === 'https://gql.twitch.tv/gql') {
+      gqlCallCount++;
       if (liveMode === 'error') throw new Error('network down');
-      if (liveMode === 'live') {
+      if (liveMode === 'slow') await new Promise((r) => setTimeout(r, 150));
+      if (liveMode === 'live' || liveMode === 'slow') {
         return new Response(
           JSON.stringify({ data: { streamPlaybackAccessToken: { signature: 'sig', value: '{}' } } }),
           { status: 200 },
@@ -218,6 +222,7 @@ async function createHarness(): Promise<Harness> {
     emitStartup: () => {
       for (const cb of [...startupListeners]) cb();
     },
+    gqlCalls: () => gqlCallCount,
     localStorage: () => localStorage,
     setLocal: (obj) => {
       Object.assign(localStorage, obj);
@@ -491,6 +496,7 @@ describe('auto-record orchestration', () => {
     expect(
       await h.sendPopup({ type: 'SET_AUTO_RECORD', enabled: true, channel: ' Shroud ' }),
     ).toEqual({ ok: true });
+    await waitFor(async () => (await h.state()).status === 'recording');
     expect(await h.state()).toMatchObject({ status: 'recording', channel: 'shroud' });
     expect(h.offscreenMessages.find((m) => m.type === 'OFFSCREEN_START_HLS')).toMatchObject({
       target: 'offscreen',
@@ -508,6 +514,8 @@ describe('auto-record orchestration', () => {
     expect(
       await h.sendPopup({ type: 'SET_AUTO_RECORD', enabled: true, channel: 'shroud' }),
     ).toEqual({ ok: true });
+    await waitFor(() => h.gqlCalls() > 0);
+    await new Promise((r) => setTimeout(r, 20));
     expect((await h.state()).status).toBe('idle');
     expect(hlsStarts(h)).toHaveLength(0);
     h.setChannelLive('live');
@@ -538,12 +546,16 @@ describe('auto-record orchestration', () => {
     h.emitDownloadChanged({ id: 1, state: { current: 'complete' } });
     await waitFor(async () => (await h.state()).status === 'saved');
 
+    let before = h.gqlCalls();
     h.emitAlarm('auto-record-check');
+    await waitFor(() => h.gqlCalls() > before);
     await new Promise((r) => setTimeout(r, 20));
     expect(hlsStarts(h)).toHaveLength(1);
 
     h.setChannelLive('offline');
+    before = h.gqlCalls();
     h.emitAlarm('auto-record-check');
+    await waitFor(() => h.gqlCalls() > before);
     await new Promise((r) => setTimeout(r, 20));
     h.setChannelLive('live');
     h.emitAlarm('auto-record-check');
@@ -571,6 +583,7 @@ describe('auto-record orchestration', () => {
     expect(
       await h.sendPopup({ type: 'SET_AUTO_RECORD', enabled: true, channel: 'shroud' }),
     ).toEqual({ ok: true });
+    await new Promise((r) => setTimeout(r, 20));
     expect((await h.state()).status).toBe('save_failed');
     expect(hlsStarts(h)).toHaveLength(1);
   });
@@ -584,6 +597,10 @@ describe('auto-record orchestration', () => {
     expect(
       await h.sendPopup({ type: 'SET_AUTO_RECORD', enabled: true, channel: 'shroud' }),
     ).toEqual({ ok: true });
+    await waitFor(async () => {
+      const state = await h.state();
+      return state.status === 'idle' && state.error === 'boom';
+    });
     expect(await h.state()).toMatchObject({ status: 'idle', error: 'boom' });
     expect(hlsStarts(h)).toHaveLength(1);
     const runtime = h.sessionStorage().autoRecordRuntime;
@@ -591,7 +608,9 @@ describe('auto-record orchestration', () => {
     expect(runtime.retryAfter).toBeGreaterThan(Date.now());
 
     h.setOffscreenResponder(() => ({ ok: true }));
+    let before = h.gqlCalls();
     h.emitAlarm('auto-record-check');
+    await waitFor(() => h.gqlCalls() > before);
     await new Promise((r) => setTimeout(r, 20));
     expect((await h.state()).status).toBe('idle');
     expect(hlsStarts(h)).toHaveLength(1);
@@ -639,6 +658,57 @@ describe('auto-record orchestration', () => {
 
     h.setChannelLive('live');
     h.emitStartup();
+    await waitFor(async () => (await h.state()).status === 'recording');
+    expect(hlsStarts(h)).toHaveLength(1);
+  });
+
+  it('keeps recordedLive and starts no duplicate when liveness is unknown', async () => {
+    const h = await createHarness();
+    h.setChannelLive('live');
+    await h.sendPopup({ type: 'SET_AUTO_RECORD', enabled: true, channel: 'shroud' });
+    await waitFor(async () => (await h.state()).status === 'recording');
+    const first = await h.state();
+    await h.sendPopup({ type: 'STOP' });
+    await waitFor(async () => (await h.state()).status === 'stopping');
+    await h.sendRuntime({
+      target: 'background',
+      type: 'REC_SAVE_READY',
+      sessionId: first.sessionId,
+      blobUrl: 'blob:unknown-1',
+      filename: 'twitch/shroud-unknown.webm',
+      size: 10,
+    });
+    await waitFor(() => h.downloads.length === 1);
+    h.emitDownloadChanged({ id: 1, state: { current: 'complete' } });
+    await waitFor(async () => (await h.state()).status === 'saved');
+
+    h.setChannelLive('error');
+    let before = h.gqlCalls();
+    h.emitAlarm('auto-record-check');
+    await waitFor(() => h.gqlCalls() > before);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.sessionStorage().autoRecordRuntime).toMatchObject({ recordedLive: true });
+
+    h.setChannelLive('live');
+    before = h.gqlCalls();
+    h.emitAlarm('auto-record-check');
+    await waitFor(() => h.gqlCalls() > before);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(hlsStarts(h)).toHaveLength(1);
+    expect((await h.state()).status).toBe('saved');
+  });
+
+  it('does not block state reads while a live check is in flight', async () => {
+    const h = await createHarness();
+    h.setChannelLive('slow');
+    expect(
+      await h.sendPopup({ type: 'SET_AUTO_RECORD', enabled: true, channel: 'shroud' }),
+    ).toEqual({ ok: true });
+    await waitFor(() => h.gqlCalls() > 0);
+    const started = Date.now();
+    const state = await h.state();
+    expect(Date.now() - started).toBeLessThan(100);
+    expect(state.status).toBe('idle');
     await waitFor(async () => (await h.state()).status === 'recording');
     expect(hlsStarts(h)).toHaveLength(1);
   });

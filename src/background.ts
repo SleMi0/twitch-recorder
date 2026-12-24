@@ -4,7 +4,7 @@ import {
   type SessionEvent,
   type SessionState,
 } from './shared/session';
-import { channelFromUrl } from './shared/channel';
+import { channelFromUrl, type ChannelLiveness } from './shared/channel';
 import { checkChannelLive } from './recorder/hlsSource';
 import { isRecordingQuality, type RecordingQuality } from './recorder/quality';
 import { isChatPlacementMode, type ChatPlacementMode } from './overlay/placement';
@@ -272,9 +272,9 @@ async function startHlsRecording(
   }
 }
 
-async function tickAutoRecord(): Promise<void> {
+async function applyAutoRecordTick(channel: string, liveness: ChannelLiveness): Promise<void> {
   const config = await loadAutoRecordConfig();
-  if (!config.enabled || !config.channel) return;
+  if (!config.enabled || config.channel !== channel) return;
   const stored = await load();
   const runtime = await loadAutoRecordRuntime();
   const status = stored.session.status;
@@ -289,10 +289,6 @@ async function tickAutoRecord(): Promise<void> {
     if (decision.runtime !== runtime) await saveAutoRecordRuntime(decision.runtime);
     return;
   }
-  const oauthToken = await readTwitchAuthToken();
-  const liveness = await checkChannelLive(config.channel, fetch, oauthToken).catch(
-    () => 'unknown' as const,
-  );
   const now = Date.now();
   const decision = decideAutoRecord({ config, session: stored.session, runtime, liveness, now });
   if (decision.start) {
@@ -309,6 +305,28 @@ async function tickAutoRecord(): Promise<void> {
     return;
   }
   if (decision.runtime !== runtime) await saveAutoRecordRuntime(decision.runtime);
+}
+
+/**
+ * Network liveness check runs outside the global command queue so a stalled
+ * Twitch request cannot block STOP / GET_STATE; only the decision and session
+ * start are serialized through enqueue.
+ */
+async function runAutoRecordCheck(): Promise<void> {
+  const config = await loadAutoRecordConfig();
+  if (!config.enabled || !config.channel) return;
+  const channel = config.channel;
+  const stored = await load();
+  const status = stored.session.status;
+  if (status !== 'idle' && status !== 'saved') {
+    await enqueue(() => applyAutoRecordTick(channel, 'unknown'));
+    return;
+  }
+  const oauthToken = await readTwitchAuthToken();
+  const liveness = await checkChannelLive(channel, fetch, oauthToken).catch(
+    () => 'unknown' as const,
+  );
+  await enqueue(() => applyAutoRecordTick(channel, liveness));
 }
 
 async function handleSetAutoRecord(
@@ -328,14 +346,14 @@ async function handleSetAutoRecord(
   await saveAutoRecordConfig(config);
   await saveAutoRecordRuntime({ ...DEFAULT_AUTO_RECORD_RUNTIME });
   await syncAutoRecordAlarm(config);
-  if (config.enabled) await tickAutoRecord();
+  if (config.enabled) void runAutoRecordCheck();
   return { ok: true };
 }
 
 async function restoreAutoRecord(): Promise<void> {
   const config = await loadAutoRecordConfig();
   await syncAutoRecordAlarm(config);
-  if (config.enabled) await tickAutoRecord();
+  if (config.enabled) void runAutoRecordCheck();
 }
 
 async function handleStop(): Promise<OkResponse> {
@@ -582,13 +600,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === AUTO_RECORD_ALARM) void enqueue(() => tickAutoRecord());
+  if (alarm.name === AUTO_RECORD_ALARM) void runAutoRecordCheck();
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  void enqueue(() => restoreAutoRecord());
+  void restoreAutoRecord();
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  void enqueue(() => restoreAutoRecord());
+  void restoreAutoRecord();
 });

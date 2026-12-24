@@ -118,4 +118,29 @@ describe('checkChannelLive', () => {
     const httpError = vi.fn(async () => new Response('no', { status: 503 }));
     await expect(checkChannelLive('shroud', httpError as unknown as typeof fetch)).resolves.toBe('unknown');
   });
+
+  it('treats an HTTP 200 GraphQL error payload as unknown, not offline', async () => {
+    const gqlError = vi.fn(async () =>
+      new Response(JSON.stringify({ errors: [{ message: 'rate limited' }] }), { status: 200 }),
+    );
+    await expect(checkChannelLive('shroud', gqlError as unknown as typeof fetch)).resolves.toBe('unknown');
+    const nullData = vi.fn(async () =>
+      new Response(JSON.stringify({ data: null }), { status: 200 }),
+    );
+    await expect(checkChannelLive('shroud', nullData as unknown as typeof fetch)).resolves.toBe('unknown');
+  });
+
+  it('aborts a stalled request after the timeout and returns unknown', async () => {
+    const stalled = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+    const started = Date.now();
+    await expect(
+      checkChannelLive('shroud', stalled as unknown as typeof fetch, undefined, 30),
+    ).resolves.toBe('unknown');
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
 });

@@ -23,10 +23,13 @@ export type PlaybackTokenAttempt =
  * `token` – channel is live; `offline` – Twitch answered OK without a token;
  * `error` – network/HTTP failure (liveness unknown).
  */
+export const PLAYBACK_TOKEN_TIMEOUT_MS = 8000;
+
 export async function requestPlaybackTokenAttempt(
   login: string,
   fetchFn: typeof fetch,
   oauthToken?: string,
+  timeoutMs: number = PLAYBACK_TOKEN_TIMEOUT_MS,
 ): Promise<PlaybackTokenAttempt> {
   const headers: Record<string, string> = {
     'Client-ID': TWITCH_CLIENT_ID,
@@ -38,10 +41,13 @@ export async function requestPlaybackTokenAttempt(
     headers.Authorization = `OAuth ${oauthToken}`;
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchFn('https://gql.twitch.tv/gql', {
       method: 'POST',
       headers,
+      signal: controller.signal,
       body: JSON.stringify({
         operationName: 'PlaybackAccessToken',
         variables: {
@@ -58,14 +64,19 @@ export async function requestPlaybackTokenAttempt(
       }),
     });
     if (!response.ok) return { kind: 'error' };
-    const data = (await response.json()) as {
-      data?: { streamPlaybackAccessToken?: TokenResult | null };
+    const payload = (await response.json()) as {
+      data?: { streamPlaybackAccessToken?: TokenResult | null } | null;
+      errors?: unknown;
     };
-    const token = data.data?.streamPlaybackAccessToken;
+    if (Array.isArray(payload.errors) && payload.errors.length > 0) return { kind: 'error' };
+    if (!payload.data || typeof payload.data !== 'object') return { kind: 'error' };
+    const token = payload.data.streamPlaybackAccessToken;
     if (!token?.signature || !token.value) return { kind: 'offline' };
     return { kind: 'token', token };
   } catch {
     return { kind: 'error' };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -87,13 +98,14 @@ export async function checkChannelLive(
   channel: string,
   fetchFn: typeof fetch = fetch,
   oauthToken?: string,
+  timeoutMs: number = PLAYBACK_TOKEN_TIMEOUT_MS,
 ): Promise<ChannelLiveness> {
   const login = channel.trim().toLowerCase();
   const attempts = oauthToken ? [oauthToken, undefined] : [undefined];
   let sawOffline = false;
   let sawError = false;
   for (const token of attempts) {
-    const attempt = await requestPlaybackTokenAttempt(login, fetchFn, token);
+    const attempt = await requestPlaybackTokenAttempt(login, fetchFn, token, timeoutMs);
     if (attempt.kind === 'token') return 'live';
     if (attempt.kind === 'offline') sawOffline = true;
     else sawError = true;
