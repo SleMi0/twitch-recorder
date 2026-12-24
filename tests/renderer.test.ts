@@ -293,6 +293,30 @@ describe('drawOverlay', () => {
     expect(fallback.ctx.createPattern).toHaveBeenCalledWith(staticBmp, 'repeat');
   });
 
+  it('highlights a first-message block with an amber background and inner accent bar', () => {
+    const { ctx, ops } = fakeCtx();
+    const blocks: OverlayBlock[] = [{
+      id: 'first',
+      width: 200,
+      opacity: 1,
+      firstMessage: true,
+      lines: [{
+        width: 100,
+        height: 14,
+        tokens: [{ type: 'text', text: 'привет', color: '#fff' }],
+      }],
+    }];
+    drawOverlay(ctx as any, cfg, blocks, () => null, 400, 300);
+    expect(ops.some((o) => o.op === 'fill' && o.style === 'rgba(255, 190, 92, 0.16)')).toBe(true);
+    expect(ops.some((o) => o.op === 'stroke' && o.style === 'rgba(255, 202, 112, 0.34)')).toBe(true);
+    expect(ops.some((o) => o.op === 'fill' && o.style === 'rgba(255, 196, 84, 0.95)')).toBe(true);
+
+    const plain = fakeCtx();
+    drawOverlay(plain.ctx as any, cfg, [{ ...blocks[0], firstMessage: false }], () => null, 400, 300);
+    expect(plain.ops.some((o) => o.op === 'fill' && o.style === 'rgba(255, 190, 92, 0.16)')).toBe(false);
+    expect(plain.ops.some((o) => o.style === 'rgba(255, 196, 84, 0.95)')).toBe(false);
+  });
+
   it('draws 7TV emotes larger than native ones while keeping badges compact', () => {
     const { ctx } = fakeCtx();
     const bitmap = { width: 64, height: 64 } as unknown as ImageBitmap;

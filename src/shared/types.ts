@@ -39,6 +39,8 @@ export interface ChatMessage {
   color: string;
   parts: ChatPart[];
   badges?: ChatBadge[];
+  /** Twitch `first-msg` tag (tabless IRC) or first DOM message per author (tab mode). */
+  firstMessage?: boolean;
   paint?: NickPaint | null;
   /** Twitch numeric user id (IRC tags in tabless mode). */
   userId?: string;

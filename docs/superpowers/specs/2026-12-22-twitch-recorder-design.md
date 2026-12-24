@@ -36,6 +36,15 @@ sidecar-файлы чата (JSONL/SRT/ASS), восстановление пос
 - **Service worker** (`background.js`) — оркестратор: чистая машина состояний
   `sessionReducer`, создание offscreen-документа, пересылка команд, запуск
   `chrome.downloads.download` и обработка `chrome.downloads.onChanged`.
+  `first-msg=1` → `ChatMessage.firstMessage`; в DOM-режиме Twitch не отдаёт
+  этот тег, поэтому `ChatWatcher` помечает `firstMessage` первое сообщение
+  каждого автора (`data-a-user`/логин в нижнем регистре, иначе ник) за
+  текущую запись. `layoutOverlay` переносит флаг в `OverlayBlock.firstMessage`;
+  рендерер перед текстом блока рисует янтарную плашку
+  `rgba(255,190,92,0.16)` с рамкой `rgba(255,202,112,0.34)` и внутренней
+  акцентной полосой `rgba(255,196,84,0.95)` (слева для правых углов, справа
+  для левых; прозрачность плашки следует `block.opacity` при TTL-затухании;
+  геометрия панели не меняется).
 - **Offscreen-документ** (`offscreen.html`, `reasons: ['USER_MEDIA']`) —
   захват потока вкладки ИЛИ воспроизведение HLS-потока канала через `hls.js`
   (режим без вкладки: токен через GQL, playlist usher, звук через

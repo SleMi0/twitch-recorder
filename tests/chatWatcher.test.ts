@@ -88,6 +88,34 @@ describe('ChatWatcher', () => {
     expect(got).toEqual(['id1:unew:fresh']);
   });
 
+  it('marks the first DOM message of each author (by login) as firstMessage', async () => {
+    document.body.innerHTML = '<div class="chat-scroller"></div>';
+    const root = document.querySelector('.chat-scroller')!;
+    const got: Array<{ author: string; first: boolean }> = [];
+    let n = 0;
+    const w = new ChatWatcher(
+      root,
+      (m) => got.push({ author: m.author, first: m.firstMessage === true }),
+      { now: () => 1000, nextId: () => `id${++n}`, seedLimit: 0 },
+    );
+    const withLogin = (id: string, login: string, author: string, text: string) =>
+      `<div class="chat-line__message" data-a-user="${login}">` +
+      `<button data-a-target="chat-message-username">${author}</button>` +
+      `<span class="chat-line__message-body"><span class="text-fragment">${text}</span></span></div>`;
+    w.start();
+    root.insertAdjacentHTML('beforeend', withLogin('1', 'alice', 'Alice', 'hi'));
+    root.insertAdjacentHTML('beforeend', withLogin('2', 'alice', 'Alice', 'again'));
+    root.insertAdjacentHTML('beforeend', withLogin('3', 'bob', 'Bob', 'yo'));
+    root.insertAdjacentHTML('beforeend', withLogin('4', 'ALICE', 'Alice', 'case'));
+    await tick();
+    expect(got).toEqual([
+      { author: 'Alice', first: true },
+      { author: 'Alice', first: false },
+      { author: 'Bob', first: true },
+      { author: 'Alice', first: false },
+    ]);
+  });
+
   it('stop disconnects the observer', async () => {
     const { root, got, w } = setup();
     w.start();

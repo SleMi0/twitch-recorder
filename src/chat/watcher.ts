@@ -11,6 +11,7 @@ export interface ChatWatcherDeps {
 
 export class ChatWatcher {
   private seen = new WeakSet<Element>();
+  private seenAuthors = new Set<string>();
   private observer: MutationObserver | null = null;
   private readonly now: () => number;
   private readonly nextId: () => string;
@@ -34,8 +35,8 @@ export class ChatWatcher {
     // Overlay should appear immediately even on quiet chats or right after start.
     if (this.seedLimit > 0) {
       for (const line of existing.slice(-this.seedLimit)) {
-        const msg = parseChatLine(line, this.nextId(), this.now());
-        if (msg) this.onMessage(msg);
+        const msg = parseChatLine(line, '', this.now());
+        if (msg) this.emit(msg);
       }
     }
 
@@ -70,6 +71,19 @@ export class ChatWatcher {
     // fails, leave it unseen so a later mutation retries it.
     if (!msg) return;
     this.seen.add(line);
-    this.onMessage({ ...msg, id: this.nextId() });
+    this.emit(msg);
+  }
+
+  private emit(msg: ChatMessage): void {
+    // Twitch's DOM does not expose the IRC first-msg flag, so tab mode marks
+    // the first message of each author seen in the current recording.
+    const key = (msg.userLogin ?? msg.author).trim().toLowerCase();
+    const isFirst = key.length > 0 && !this.seenAuthors.has(key);
+    if (key.length > 0) this.seenAuthors.add(key);
+    this.onMessage({
+      ...msg,
+      id: this.nextId(),
+      ...(isFirst ? { firstMessage: true } : {}),
+    });
   }
 }

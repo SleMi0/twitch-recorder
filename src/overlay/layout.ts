@@ -17,6 +17,8 @@ export interface OverlayBlock {
   lines: OverlayLine[];
   width: number;
   opacity: number;
+  /** Highlight the block as a first message / first-time chatter. */
+  firstMessage?: boolean;
 }
 
 export type MeasureText = (text: string, fontSize: number) => number;
@@ -135,7 +137,13 @@ export function layoutOverlay(
     const lines = wrapMessage(msg, cfg, measureText, hasEmote);
     if (lines.length === 0) continue;
     const width = Math.max(...lines.map((l) => l.width)) + 2 * cfg.padding;
-    visible.push({ id: msg.id, lines, width, opacity });
+    visible.push({
+      id: msg.id,
+      lines,
+      width,
+      opacity,
+      ...(msg.firstMessage ? { firstMessage: true } : {}),
+    });
   }
 
   // Every block occupies the full fixed chat column so its edges never move.

@@ -81,6 +81,14 @@ describe('layoutOverlay', () => {
     expect(block.lines[0].tokens[3]).toEqual({ type: 'text', text: 'hi', color: '#ffffff' });
   });
 
+  it('carries the firstMessage flag to the overlay block', () => {
+    const first: ChatMessage = { ...msg('first', 1000, 'привет'), firstMessage: true };
+    const [firstBlock] = layoutOverlay([first], 1000, cfg, measure);
+    expect(firstBlock.firstMessage).toBe(true);
+    const [normalBlock] = layoutOverlay([msg('normal', 1000, 'hi')], 1000, cfg, measure);
+    expect('firstMessage' in normalBlock).toBe(false);
+  });
+
   it('carries an animated 7TV badge URL into the badge token', () => {
     const m: ChatMessage = {
       id: 'b2', ts: 1, author: 'a', color: '#fff',

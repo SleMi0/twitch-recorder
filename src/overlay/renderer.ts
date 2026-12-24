@@ -26,6 +26,9 @@ const ACCENT_MID = 'rgba(255, 92, 154, 0.55)';
 const ACCENT_END = 'rgba(255, 92, 154, 0)';
 const TEXT_STROKE = 'rgba(0, 0, 0, 0.78)';
 const TEXT_SHADOW = 'rgba(0, 0, 0, 0.55)';
+const FIRST_MSG_BG = 'rgba(255, 190, 92, 0.16)';
+const FIRST_MSG_BORDER = 'rgba(255, 202, 112, 0.34)';
+const FIRST_MSG_BAR = 'rgba(255, 196, 84, 0.95)';
 
 function tokenWidth(
   ctx: CanvasRenderingContext2D,
@@ -194,6 +197,55 @@ function fillTextWithPaint(
   }
 }
 
+function drawFirstMessageHighlight(
+  ctx: CanvasRenderingContext2D,
+  cfg: OverlayConfig,
+  panelX: number,
+  panelWidth: number,
+  blockY: number,
+  blockHeight: number,
+  opacity: number,
+  flushRight: boolean,
+): void {
+  const inset = Math.max(2, Math.round(cfg.padding * 0.35));
+  const x = panelX + inset;
+  const width = panelWidth - inset * 2;
+  const vPad = Math.max(1, Math.round(cfg.fontSize * 0.08));
+  const y = blockY - vPad;
+  const height = blockHeight + vPad * 2;
+  const radius = Math.min(10, Math.max(4, Math.round(cfg.fontSize * 0.32)));
+  const barWidth = Math.max(2, Math.round(cfg.fontSize * 0.11));
+  const rounded = hasRoundRect(ctx);
+
+  ctx.save();
+  ctx.globalAlpha = clamp01(opacity);
+  ctx.fillStyle = FIRST_MSG_BG;
+  ctx.strokeStyle = FIRST_MSG_BORDER;
+  ctx.lineWidth = 1;
+  if (rounded) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, height, radius);
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.fillRect(x, y, width, height);
+    ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, width - 1), Math.max(0, height - 1));
+  }
+
+  const barX = flushRight ? x : x + width - barWidth;
+  const barY = y + 2;
+  const barHeight = Math.max(1, height - 4);
+  ctx.fillStyle = FIRST_MSG_BAR;
+  if (rounded) {
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barWidth, barHeight, barWidth / 2);
+    ctx.fill();
+  } else {
+    ctx.fillRect(barX, barY, barWidth, barHeight);
+  }
+  ctx.restore();
+}
+
 export function overlayHasAnimatedAssets(blocks: OverlayBlock[]): boolean {
   for (const block of blocks) {
     for (const line of block.lines) {
@@ -324,6 +376,18 @@ export function drawOverlay(
   for (const block of blocks) {
     const blockHeight = block.lines.length * cfg.lineHeight;
     const stroke = Math.max(0, Math.round((cfg.lineHeight - cfg.fontSize) / 2));
+    if (block.firstMessage) {
+      drawFirstMessageHighlight(
+        ctx,
+        cfg,
+        panelX,
+        panelWidth,
+        y,
+        blockHeight,
+        block.opacity,
+        flushRight,
+      );
+    }
 
     ctx.globalAlpha = block.opacity;
     let lineY = y;

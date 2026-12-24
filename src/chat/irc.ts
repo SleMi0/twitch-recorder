@@ -137,6 +137,7 @@ export function parseIrcLine(
     }
   }
   const userId = tags['user-id'] || undefined;
+  const firstMessage = tags['first-msg'] === '1';
   return {
     type: 'message',
     message: {
@@ -146,6 +147,7 @@ export function parseIrcLine(
       color,
       parts,
       ...(badges.length ? { badges } : {}),
+      ...(firstMessage ? { firstMessage: true } : {}),
       ...(userId ? { userId } : {}),
     },
   };

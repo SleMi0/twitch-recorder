@@ -42,6 +42,23 @@ describe('IRC chat parser', () => {
     });
   });
 
+  it('marks a new chatter from the first-msg IRC tag', () => {
+    const line =
+      '@first-msg=1;display-name=Newbie;color=#00FF00 :newbie!newbie@newbie.tmi.twitch.tv PRIVMSG #shroud :привет';
+    const ev = parseIrcLine(line, 77, () => 'm1');
+    expect(ev.type).toBe('message');
+    if (ev.type === 'message') {
+      expect(ev.message.firstMessage).toBe(true);
+      expect(ev.message.author).toBe('Newbie');
+    }
+    const returning = parseIrcLine(
+      '@first-msg=0;display-name=Old :old!old@old.tmi.twitch.tv PRIVMSG #shroud :hi',
+      78,
+      () => 'm2',
+    );
+    expect(returning.type === 'message' && returning.message.firstMessage).toBeFalsy();
+  });
+
   it('keeps text intact when the emotes tag is empty or out of range', () => {
     expect(buildPartsFromEmotes('hello :)', '')).toEqual([{ type: 'text', text: 'hello :)' }]);
     expect(buildPartsFromEmotes('hello', '25:0-99')).toEqual([{ type: 'text', text: 'hello' }]);
