@@ -3,13 +3,13 @@ import { describe, expect, it } from 'vitest';
 
 describe('manifest', () => {
   const manifest = JSON.parse(readFileSync('src/manifest.json', 'utf8'));
-  it('is MV3 for Chrome 116+', () => {
+  it('is MV3 for Chrome 120+', () => {
     expect(manifest.manifest_version).toBe(3);
-    expect(manifest.minimum_chrome_version).toBe('116');
+    expect(manifest.minimum_chrome_version).toBe('120');
   });
   it('declares permissions and hosts', () => {
     expect(manifest.permissions).toEqual(expect.arrayContaining([
-      'tabCapture', 'activeTab', 'offscreen', 'storage', 'unlimitedStorage', 'downloads', 'cookies',
+      'tabCapture', 'activeTab', 'offscreen', 'storage', 'unlimitedStorage', 'downloads', 'cookies', 'alarms',
     ]));
     expect(manifest.host_permissions).toEqual(expect.arrayContaining([
       'https://www.twitch.tv/*',

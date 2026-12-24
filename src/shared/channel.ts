@@ -3,6 +3,8 @@ const RESERVED_PATHS = new Set([
   'subscriptions', 'inventory', 'wallet', 'jobs', 'moderator', 'popout',
 ]);
 
+export type ChannelLiveness = 'live' | 'offline' | 'unknown';
+
 const CHANNEL_RE = /^[a-z0-9_]{1,25}$/;
 
 export function channelFromUrl(url: string | undefined): string | null {
