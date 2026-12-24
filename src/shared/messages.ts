@@ -36,13 +36,20 @@ export interface DiscardRequest {
   target: 'background';
   type: 'DISCARD';
 }
+export interface SetAutoRecordRequest {
+  target: 'background';
+  type: 'SET_AUTO_RECORD';
+  enabled: boolean;
+  channel: string;
+}
 export type BackgroundRequest =
   | GetStateRequest
   | StartRequest
   | StartHlsRequest
   | StopRequest
   | RetrySaveRequest
-  | DiscardRequest;
+  | DiscardRequest
+  | SetAutoRecordRequest;
 
 export interface GetStateResponse {
   state: SessionState;

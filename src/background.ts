@@ -5,6 +5,22 @@ import {
   type SessionState,
 } from './shared/session';
 import { channelFromUrl } from './shared/channel';
+import { checkChannelLive } from './recorder/hlsSource';
+import { isRecordingQuality, type RecordingQuality } from './recorder/quality';
+import { isChatPlacementMode, type ChatPlacementMode } from './overlay/placement';
+import {
+  AUTO_RECORD_ALARM,
+  AUTO_RECORD_POLL_MINUTES,
+  AUTO_RECORD_RETRY_MS,
+  AUTO_RECORD_RUNTIME_STORAGE_KEY,
+  AUTO_RECORD_STORAGE_KEY,
+  DEFAULT_AUTO_RECORD_RUNTIME,
+  decideAutoRecord,
+  parseAutoRecordConfig,
+  parseAutoRecordRuntime,
+  type AutoRecordConfig,
+  type AutoRecordRuntime,
+} from './watcher/autoRecord';
 import type {
   BackgroundRequest,
   GetStateResponse,
@@ -36,6 +52,63 @@ async function persist(stored: StoredState): Promise<void> {
     session: stored.session,
     downloadId: stored.downloadId ?? null,
   });
+}
+
+async function loadAutoRecordConfig(): Promise<AutoRecordConfig> {
+  const data = (await chrome.storage.local
+    .get([AUTO_RECORD_STORAGE_KEY])
+    .catch(() => ({}))) as Record<string, unknown>;
+  return parseAutoRecordConfig(data[AUTO_RECORD_STORAGE_KEY]);
+}
+
+async function saveAutoRecordConfig(config: AutoRecordConfig): Promise<void> {
+  await chrome.storage.local.set({ [AUTO_RECORD_STORAGE_KEY]: config });
+}
+
+async function loadAutoRecordRuntime(): Promise<AutoRecordRuntime> {
+  const data = (await chrome.storage.session
+    .get([AUTO_RECORD_RUNTIME_STORAGE_KEY])
+    .catch(() => ({}))) as Record<string, unknown>;
+  return parseAutoRecordRuntime(data[AUTO_RECORD_RUNTIME_STORAGE_KEY]);
+}
+
+async function saveAutoRecordRuntime(runtime: AutoRecordRuntime): Promise<void> {
+  await chrome.storage.session.set({ [AUTO_RECORD_RUNTIME_STORAGE_KEY]: runtime });
+}
+
+async function syncAutoRecordAlarm(config: AutoRecordConfig): Promise<void> {
+  if (config.enabled && config.channel) {
+    const existing = await chrome.alarms.get(AUTO_RECORD_ALARM);
+    if (!existing) {
+      chrome.alarms.create(AUTO_RECORD_ALARM, {
+        delayInMinutes: AUTO_RECORD_POLL_MINUTES,
+        periodInMinutes: AUTO_RECORD_POLL_MINUTES,
+      });
+    }
+  } else {
+    await chrome.alarms.clear(AUTO_RECORD_ALARM);
+  }
+}
+
+async function loadSavedRecordingOptions(): Promise<{
+  quality: RecordingQuality;
+  chatPlacement: ChatPlacementMode;
+}> {
+  const data = (await chrome.storage.local
+    .get(['quality', 'chatPlacement'])
+    .catch(() => ({}))) as Record<string, unknown>;
+  return {
+    quality: isRecordingQuality(data.quality) ? data.quality : 'high',
+    chatPlacement: isChatPlacementMode(data.chatPlacement) ? data.chatPlacement : 'auto',
+  };
+}
+
+async function markAutoRecordRecording(channel: string): Promise<void> {
+  const config = await loadAutoRecordConfig();
+  if (!config.enabled || config.channel !== channel.trim().toLowerCase()) return;
+  const runtime = await loadAutoRecordRuntime();
+  if (runtime.recordedLive) return;
+  await saveAutoRecordRuntime({ ...runtime, recordedLive: true });
 }
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -107,6 +180,7 @@ async function handleStart(req: Extract<BackgroundRequest, { type: 'START' }>): 
     if (res?.ok) {
       apply(stored, { type: 'REC_STARTED' });
       await persist(stored);
+      await markAutoRecordRecording(req.channel);
       return { ok: true };
     }
     const error = res?.error ?? 'Не удалось запустить запись';
@@ -144,7 +218,14 @@ async function handleStartHls(
 ): Promise<OkResponse> {
   const channel = channelFromUrl(`https://www.twitch.tv/${req.channel.trim().toLowerCase()}`);
   if (!channel) return { ok: false, error: 'Укажите имя канала Twitch (латиница, цифры, _)' };
+  return startHlsRecording(channel, req.quality, req.chatPlacement);
+}
 
+async function startHlsRecording(
+  channel: string,
+  quality?: RecordingQuality,
+  chatPlacement?: ChatPlacementMode,
+): Promise<OkResponse> {
   const stored = await load();
   const next = sessionReducer(stored.session, {
     type: 'START',
@@ -169,13 +250,14 @@ async function handleStartHls(
       sessionId,
       channel,
       startedAt: next.startedAt,
-      quality: req.quality,
-      ...(req.chatPlacement ? { chatPlacement: req.chatPlacement } : {}),
+      quality,
+      ...(chatPlacement ? { chatPlacement } : {}),
       ...(oauthToken ? { oauthToken } : {}),
     });
     if (res?.ok) {
       apply(stored, { type: 'REC_STARTED' });
       await persist(stored);
+      await markAutoRecordRecording(channel);
       return { ok: true };
     }
     const error = res?.error ?? 'Не удалось запустить запись без вкладки';
@@ -188,6 +270,72 @@ async function handleStartHls(
     await persist(stored);
     return { ok: false, error };
   }
+}
+
+async function tickAutoRecord(): Promise<void> {
+  const config = await loadAutoRecordConfig();
+  if (!config.enabled || !config.channel) return;
+  const stored = await load();
+  const runtime = await loadAutoRecordRuntime();
+  const status = stored.session.status;
+  if (status !== 'idle' && status !== 'saved') {
+    const decision = decideAutoRecord({
+      config,
+      session: stored.session,
+      runtime,
+      liveness: 'unknown',
+      now: Date.now(),
+    });
+    if (decision.runtime !== runtime) await saveAutoRecordRuntime(decision.runtime);
+    return;
+  }
+  const oauthToken = await readTwitchAuthToken();
+  const liveness = await checkChannelLive(config.channel, fetch, oauthToken).catch(
+    () => 'unknown' as const,
+  );
+  const now = Date.now();
+  const decision = decideAutoRecord({ config, session: stored.session, runtime, liveness, now });
+  if (decision.start) {
+    const options = await loadSavedRecordingOptions();
+    const res = await startHlsRecording(config.channel, options.quality, options.chatPlacement);
+    if (res.ok) {
+      await saveAutoRecordRuntime({ recordedLive: true });
+    } else {
+      await saveAutoRecordRuntime({
+        recordedLive: runtime.recordedLive,
+        retryAfter: now + AUTO_RECORD_RETRY_MS,
+      });
+    }
+    return;
+  }
+  if (decision.runtime !== runtime) await saveAutoRecordRuntime(decision.runtime);
+}
+
+async function handleSetAutoRecord(
+  req: Extract<BackgroundRequest, { type: 'SET_AUTO_RECORD' }>,
+): Promise<OkResponse> {
+  const trimmed = req.channel.trim();
+  const normalized = trimmed
+    ? channelFromUrl(`https://www.twitch.tv/${trimmed.toLowerCase()}`)
+    : null;
+  if (req.enabled && !normalized) {
+    return { ok: false, error: 'Укажите имя канала Twitch (латиница, цифры, _)' };
+  }
+  const config: AutoRecordConfig = {
+    enabled: req.enabled && normalized !== null,
+    channel: normalized ?? '',
+  };
+  await saveAutoRecordConfig(config);
+  await saveAutoRecordRuntime({ ...DEFAULT_AUTO_RECORD_RUNTIME });
+  await syncAutoRecordAlarm(config);
+  if (config.enabled) await tickAutoRecord();
+  return { ok: true };
+}
+
+async function restoreAutoRecord(): Promise<void> {
+  const config = await loadAutoRecordConfig();
+  await syncAutoRecordAlarm(config);
+  if (config.enabled) await tickAutoRecord();
 }
 
 async function handleStop(): Promise<OkResponse> {
@@ -247,6 +395,8 @@ async function handleRequest(req: BackgroundRequest): Promise<unknown> {
       return handleRetrySave();
     case 'DISCARD':
       return handleDiscard();
+    case 'SET_AUTO_RECORD':
+      return handleSetAutoRecord(req);
     default:
       return undefined;
   }
@@ -393,7 +543,8 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
     candidate.type === 'START_HLS' ||
     candidate.type === 'STOP' ||
     candidate.type === 'RETRY_SAVE' ||
-    candidate.type === 'DISCARD'
+    candidate.type === 'DISCARD' ||
+    candidate.type === 'SET_AUTO_RECORD'
   ) {
     void enqueue(() => handleRequest(candidate as BackgroundRequest)).then(
       (result) => sendResponse(result),
@@ -428,4 +579,16 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   void enqueue(() => handleTabRemoved(tabId));
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === AUTO_RECORD_ALARM) void enqueue(() => tickAutoRecord());
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  void enqueue(() => restoreAutoRecord());
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void enqueue(() => restoreAutoRecord());
 });
