@@ -1,9 +1,16 @@
 import { formatBytes, formatTime } from './format';
 import { IDLE_HIDE_MS, shouldAutoHidePlayerUi } from './idle';
 import { Playlist, isSupportedVideoFile, type PlaylistEntry } from './playlist';
-import { clampPreviewTime, computePreviewPlacement } from './preview';
+import {
+  computeCoverCrop,
+  computePreviewPlacement,
+  PREVIEW_HEIGHT,
+  PREVIEW_WIDTH,
+  previewBucketKey,
+  type PreviewBucket,
+} from './preview';
+import { createRemuxClient } from './remuxClient';
 import { shortcutAction } from './shortcuts';
-import { remuxWebm } from './webmRemux';
 
 function mustGet<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -31,7 +38,22 @@ const chipResolution = mustGet<HTMLSpanElement>('chip-resolution');
 
 const seekWrap = mustGet<HTMLDivElement>('seek-wrap');
 const seekEl = mustGet<HTMLInputElement>('seek');
+function must2d(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D context is unavailable');
+  return ctx;
+}
+
 const previewEl = mustGet<HTMLDivElement>('seek-preview');
+const previewCanvas = mustGet<HTMLCanvasElement>('preview-canvas');
+previewCanvas.width = PREVIEW_WIDTH;
+previewCanvas.height = PREVIEW_HEIGHT;
+const previewCtx = must2d(previewCanvas);
+// Offscreen scratch canvas for capturing frames without touching the visible preview.
+const previewCaptureCanvas = document.createElement('canvas');
+previewCaptureCanvas.width = PREVIEW_WIDTH;
+previewCaptureCanvas.height = PREVIEW_HEIGHT;
+const previewCaptureCtx = must2d(previewCaptureCanvas);
 const previewVideo = mustGet<HTMLVideoElement>('preview-video');
 const previewTime = mustGet<HTMLSpanElement>('preview-time');
 const timeCurrent = mustGet<HTMLSpanElement>('time-current');
@@ -66,17 +88,30 @@ interface FilePickerWindow extends Window {
   }) => Promise<Array<{ getFile: () => Promise<File> }>>;
 }
 
-const PREVIEW_TOOLTIP_WIDTH = 176;
+const PREVIEW_TOOLTIP_WIDTH = PREVIEW_WIDTH;
+const PREVIEW_CACHE_MAX = 64;
 const playlist = new Playlist();
 const states = new Map<string, RuntimeState>();
+const remuxFile = createRemuxClient();
 let playToken = 0;
 let draggingSeek = false;
 let hideTimer: number | null = null;
 let toastTimer: number | null = null;
 let lastVolume = 1;
+
+interface PreviewCacheEntry {
+  bitmap: ImageBitmap;
+  time: number;
+}
+
+const previewCache = new Map<number, PreviewCacheEntry>();
 let previewSourceUrl: string | null = null;
-let previewTargetTime: number | null = null;
+let previewGeneration = 0;
 let previewSeekBusy = false;
+let previewVisible = false;
+let previewRequestedKey: number | null = null;
+let previewRequestedTime = 0;
+let previewLatestTarget: PreviewBucket | null = null;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -242,7 +277,7 @@ function prepareEntry(entry: PlaylistEntry, onProgress: (fraction: number) => vo
     let durationMs = 0;
     let remuxed = false;
     try {
-      const result = await remuxWebm(entry.file, { onProgress });
+      const result = await remuxFile(entry.file, { onProgress });
       blob = result.blob;
       durationMs = result.durationMs;
       remuxed = result.remuxed;
@@ -278,10 +313,8 @@ async function playEntry(entry: PlaylistEntry): Promise<void> {
     if (token !== playToken) return;
     renderPlaylist();
     if (previewSourceUrl !== prepared.url) {
-      previewSourceUrl = prepared.url;
-      previewTargetTime = null;
-      previewVideo.src = prepared.url;
-      previewVideo.load();
+      resetPreviewSource(prepared.url);
+      hideSeekPreview();
     }
     setLoading('Открытие…');
     video.src = prepared.url;
@@ -330,10 +363,7 @@ function removeEntry(id: string): void {
 function resetEmpty(): void {
   playToken++;
   hideSeekPreview();
-  previewSourceUrl = null;
-  previewTargetTime = null;
-  previewVideo.removeAttribute('src');
-  previewVideo.load();
+  resetPreviewSource(null);
   video.pause();
   video.removeAttribute('src');
   video.load();
@@ -513,61 +543,154 @@ function showControls(): void {
 function hideSeekPreview(): void {
   previewEl.classList.remove('is-visible');
   previewEl.setAttribute('aria-hidden', 'true');
+  previewVisible = false;
+  previewLatestTarget = null;
+  previewRequestedKey = null;
+}
+
+function touchPreviewCache(key: number, entry: PreviewCacheEntry): void {
+  previewCache.delete(key);
+  previewCache.set(key, entry);
+}
+
+function storePreviewCache(key: number, time: number, bitmap: ImageBitmap): void {
+  const previous = previewCache.get(key);
+  if (previous) {
+    previous.bitmap.close?.();
+    previewCache.delete(key);
+  }
+  previewCache.set(key, { bitmap, time });
+  while (previewCache.size > PREVIEW_CACHE_MAX) {
+    const oldest = previewCache.keys().next().value;
+    if (oldest === undefined) break;
+    const entry = previewCache.get(oldest);
+    entry?.bitmap.close?.();
+    previewCache.delete(oldest);
+  }
+}
+
+function displayPreviewFrame(bitmap: ImageBitmap, labelTime: number): void {
+  previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+  previewCtx.drawImage(bitmap, 0, 0, previewCanvas.width, previewCanvas.height);
+  previewTime.textContent = formatTime(labelTime);
+}
+
+function resetPreviewSource(url: string | null): void {
+  previewGeneration++;
+  previewSourceUrl = url;
+  previewLatestTarget = null;
+  previewRequestedKey = null;
+  for (const entry of previewCache.values()) entry.bitmap.close?.();
+  previewCache.clear();
+  previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+  if (url) {
+    previewVideo.src = url;
+    previewVideo.load();
+  } else {
+    previewVideo.removeAttribute('src');
+    previewVideo.load();
+  }
+}
+
+function waitForPreviewEvent(type: 'loadedmetadata' | 'seeked', timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      previewVideo.removeEventListener(type, done);
+      previewVideo.removeEventListener('error', done);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(done, timeoutMs);
+    previewVideo.addEventListener(type, done);
+    previewVideo.addEventListener('error', done);
+  });
+}
+
+async function ensurePreviewMetadata(generation: number): Promise<boolean> {
+  if (!previewVideo.getAttribute('src')) return false;
+  if (previewVideo.readyState < 1) await waitForPreviewEvent('loadedmetadata', 1500);
+  return generation === previewGeneration && previewVideo.readyState >= 1;
+}
+
+async function seekPreviewVideo(time: number): Promise<void> {
+  if (previewVideo.readyState >= 2 && Math.abs(previewVideo.currentTime - time) < 0.005) return;
+  try {
+    previewVideo.currentTime = time;
+  } catch {
+    return;
+  }
+  await waitForPreviewEvent('seeked', 1200);
 }
 
 /**
- * Coalesces rapid hover moves into one preview seek at a time: while the
- * hidden preview <video> is seeking to an older timestamp, only the latest
- * requested time is kept and applied after the current seek completes.
+ * Produces cached 288x162 preview frames (200ms buckets, LRU-64):
+ * - hover over a cached bucket -> frame + label update immediately;
+ * - uncached bucket -> seek the hidden preview <video>, capture a cover-cropped
+ *   bitmap and update the visible frame and label together (no stale mismatch);
+ * - rapid moves coalesce to the latest requested bucket while one seek runs.
  */
 async function pumpPreviewSeek(): Promise<void> {
   if (previewSeekBusy) return;
   previewSeekBusy = true;
+  const generation = previewGeneration;
   try {
-    while (previewTargetTime !== null) {
-      const target = previewTargetTime;
-      previewTargetTime = null;
-      if (!previewVideo.getAttribute('src')) break;
-      if (previewVideo.readyState < 1) {
-        await new Promise<void>((resolve) => {
-          let settled = false;
-          const done = () => {
-            if (settled) return;
-            settled = true;
-            previewVideo.removeEventListener('loadedmetadata', done);
-            previewVideo.removeEventListener('error', done);
-            window.clearTimeout(timer);
-            resolve();
-          };
-          const timer = window.setTimeout(done, 1500);
-          previewVideo.addEventListener('loadedmetadata', done);
-          previewVideo.addEventListener('error', done);
-        });
-      }
-      if (previewVideo.readyState < 1) break;
-      if (Math.abs(previewVideo.currentTime - target) < 0.01 && previewVideo.readyState >= 2) continue;
-      await new Promise<void>((resolve) => {
-        let settled = false;
-        const done = () => {
-          if (settled) return;
-          settled = true;
-          previewVideo.removeEventListener('seeked', done);
-          previewVideo.removeEventListener('error', done);
-          window.clearTimeout(timer);
-          resolve();
-        };
-        const timer = window.setTimeout(done, 1200);
-        previewVideo.addEventListener('seeked', done);
-        previewVideo.addEventListener('error', done);
-        try {
-          previewVideo.currentTime = target;
-        } catch {
-          done();
+    while (previewLatestTarget !== null) {
+      if (generation !== previewGeneration) break;
+      const bucket = previewLatestTarget;
+      previewLatestTarget = null;
+      const cached = previewCache.get(bucket.key);
+      if (cached) {
+        touchPreviewCache(bucket.key, cached);
+        if (bucket.key === previewRequestedKey && previewVisible) {
+          displayPreviewFrame(cached.bitmap, previewRequestedTime);
         }
-      });
+        continue;
+      }
+      if (!(await ensurePreviewMetadata(generation))) break;
+      if (generation !== previewGeneration) break;
+      await seekPreviewVideo(bucket.time);
+      if (generation !== previewGeneration) break;
+      if (previewVideo.readyState < 2) continue;
+      const crop = computeCoverCrop(
+        previewVideo.videoWidth,
+        previewVideo.videoHeight,
+        previewCanvas.width,
+        previewCanvas.height,
+      );
+      if (!crop) continue;
+      previewCaptureCtx.clearRect(0, 0, previewCaptureCanvas.width, previewCaptureCanvas.height);
+      previewCaptureCtx.drawImage(
+        previewVideo,
+        crop.sx,
+        crop.sy,
+        crop.sw,
+        crop.sh,
+        0,
+        0,
+        previewCaptureCanvas.width,
+        previewCaptureCanvas.height,
+      );
+      let bitmap: ImageBitmap;
+      try {
+        bitmap = await createImageBitmap(previewCaptureCanvas);
+      } catch {
+        continue;
+      }
+      if (generation !== previewGeneration) {
+        bitmap.close?.();
+        break;
+      }
+      storePreviewCache(bucket.key, bucket.time, bitmap);
+      if (bucket.key === previewRequestedKey && previewVisible) {
+        displayPreviewFrame(bitmap, previewRequestedTime);
+      }
     }
   } finally {
     previewSeekBusy = false;
+    if (previewLatestTarget !== null) void pumpPreviewSeek();
   }
 }
 
@@ -588,11 +711,19 @@ function showSeekPreview(clientX: number): void {
     duration,
   });
   previewEl.style.left = `${placement.x}px`;
-  previewTime.textContent = formatTime(placement.time);
   previewEl.setAttribute('aria-hidden', 'false');
   previewEl.classList.add('is-visible');
-  const target = Math.min(placement.time, Math.max(0, duration - 0.05));
-  previewTargetTime = clampPreviewTime(target, duration);
+  previewVisible = true;
+  previewRequestedTime = placement.time;
+  const bucket = previewBucketKey(placement.time, duration);
+  previewRequestedKey = bucket.key;
+  const cached = previewCache.get(bucket.key);
+  if (cached) {
+    touchPreviewCache(bucket.key, cached);
+    displayPreviewFrame(cached.bitmap, placement.time);
+    return;
+  }
+  previewLatestTarget = bucket;
   void pumpPreviewSeek();
 }
 

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { clampPreviewTime, computePreviewPlacement } from '../src/player/preview';
+import {
+  clampPreviewTime,
+  computeCoverCrop,
+  computePreviewPlacement,
+  PREVIEW_BUCKET_MS,
+  PREVIEW_HEIGHT,
+  PREVIEW_WIDTH,
+  previewBucketKey,
+} from '../src/player/preview';
 
 describe('computePreviewPlacement', () => {
   it('maps the pointer to a time fraction and clamps the tooltip inside the bar', () => {
@@ -37,5 +45,29 @@ describe('clampPreviewTime', () => {
     expect(clampPreviewTime(150, 100)).toBe(100);
     expect(clampPreviewTime(Number.NaN, 100)).toBe(0);
     expect(clampPreviewTime(10, Number.POSITIVE_INFINITY)).toBe(0);
+  });
+});
+
+describe('preview frame size and cache buckets', () => {
+  it('uses a larger 288x162 preview and 200ms cache buckets', () => {
+    expect([PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_BUCKET_MS]).toEqual([288, 162, 200]);
+    const bucket = previewBucketKey(7.76, 15.52);
+    expect(bucket.key).toBe(39);
+    expect(bucket.time).toBeCloseTo(7.8, 6);
+    const same = previewBucketKey(7.72, 15.52);
+    expect(same.key).toBe(bucket.key);
+    expect(previewBucketKey(7.5, 15.52).key).toBe(38);
+    expect(previewBucketKey(-5, 15.52)).toEqual({ key: 0, time: 0 });
+    expect(previewBucketKey(Number.NaN, 15.52)).toEqual({ key: 0, time: 0 });
+    const end = previewBucketKey(15.5, 15.52);
+    expect(end.time).toBeLessThanOrEqual(15.52);
+  });
+
+  it('computes a center crop for cover-fitted video thumbnails', () => {
+    expect(computeCoverCrop(1920, 1080, 288, 162)).toEqual({ sx: 0, sy: 0, sw: 1920, sh: 1080 });
+    const vertical = computeCoverCrop(1080, 1920, 288, 162);
+    expect(vertical).toEqual({ sx: 0, sy: 656.25, sw: 1080, sh: 607.5 });
+    expect(computeCoverCrop(0, 1080, 288, 162)).toBeNull();
+    expect(computeCoverCrop(1920, 1080, 0, 162)).toBeNull();
   });
 });

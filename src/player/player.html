@@ -90,7 +90,8 @@
                   <input class="seek" id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Позиция воспроизведения" />
                   <div class="seek-preview" id="seek-preview" aria-hidden="true">
                     <div class="preview-frame">
-                      <video class="preview-video" id="preview-video" muted playsinline preload="auto"></video>
+                      <video class="preview-source" id="preview-video" muted playsinline preload="auto"></video>
+                      <canvas class="preview-canvas" id="preview-canvas" width="288" height="162" aria-hidden="true"></canvas>
                       <span class="preview-time" id="preview-time">0:00</span>
                     </div>
                   </div>

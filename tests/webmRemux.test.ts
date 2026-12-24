@@ -187,4 +187,13 @@ describe('remuxWebm', () => {
     expect(result.blob).toBe(input);
     expect(result.durationMs).toBe(2500);
   });
+
+  it('fast-probes its own remuxed output without scanning clusters again', async () => {
+    const first = await remuxWebm(baseFile());
+    expect(first.remuxed).toBe(true);
+    const second = await remuxWebm(first.blob);
+    expect(second.remuxed).toBe(false);
+    expect(second.blob).toBe(first.blob);
+    expect(second.durationMs).toBe(1060);
+  });
 });

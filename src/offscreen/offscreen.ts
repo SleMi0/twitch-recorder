@@ -4,6 +4,8 @@ import { ChatSyncQueue, estimateChatDelaySeconds } from '../chat/syncQueue';
 import { SevenTvCosmeticsService, type CosmeticStyle } from '../chat/cosmetics';
 import { fetchTwitchBadges, resolveBadge } from '../chat/twitchBadges';
 import { drawCompositedFrame } from '../recorder/compositor';
+import { prepareRecordingFile } from '../recorder/prepareRecordingFile';
+import { createRemuxClient } from '../player/remuxClient';
 import { overlayConfigFor, overlayFont, type OverlayConfig } from '../overlay/config';
 import { AnimatedImageCache } from '../overlay/animatedImageCache';
 import { EmoteCache } from '../overlay/emoteCache';
@@ -69,6 +71,7 @@ const cosmeticsService = new SevenTvCosmeticsService((input, init) => fetch(inpu
 const animatedImages = new AnimatedImageCache({
   fetch: (input, init) => fetch(input, init),
 });
+const remuxClient = createRemuxClient();
 const ANIMATION_FRAME_MS = 65;
 
 function lookupImage(src: string): OverlayImage | null {
@@ -132,7 +135,7 @@ interface Session {
   audioDest: MediaStreamAudioDestinationNode | null;
   writeChain: Promise<void>;
   writeError: unknown;
-  pendingFile: File | null;
+  pendingFile: Blob | null;
   blobUrl: string | null;
   sourceEnded: boolean;
   streamEnd: HlsStreamEndTracker | null;
@@ -821,7 +824,9 @@ async function finalizeSession(session: Session, notifyTrackEnded: boolean): Pro
 
     const store = session.store;
     if (!store) throw new Error('Хранилище не открыто');
-    const file = await store.finalize();
+    const rawFile = await store.finalize();
+    const prepared = await prepareRecordingFile(rawFile, (blob) => remuxClient(blob));
+    const file = prepared.file;
     session.pendingFile = file;
     const blobUrl = URL.createObjectURL(file);
     session.blobUrl = blobUrl;

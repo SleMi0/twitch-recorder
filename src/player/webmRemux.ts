@@ -165,7 +165,7 @@ class BlobReader {
   constructor(
     private readonly blob: Blob,
     private readonly onProgress?: (fraction: number) => void,
-    chunkSize = 512 * 1024,
+    chunkSize = 4 * 1024 * 1024,
   ) {
     this.chunkSize = chunkSize;
   }
@@ -205,8 +205,18 @@ class BlobReader {
     return out;
   }
 
+  /** Returns a view of the next n bytes without advancing or allocating. */
+  async peek(n: number): Promise<Uint8Array> {
+    if (n === 0) return new Uint8Array(0);
+    await this.ensure(n);
+    const offset = this.pos - this.bufferStart;
+    return this.buffer.subarray(offset, offset + n);
+  }
+
   async readVint(isId = false): Promise<ParsedVint> {
-    const first = (await this.readBytes(1))[0];
+    await this.ensure(1);
+    let index = this.pos - this.bufferStart;
+    const first = this.buffer[index];
     if (first === 0) throw new Error('Invalid EBML vint');
     let length = 1;
     let mask = 0x80;
@@ -214,21 +224,22 @@ class BlobReader {
       mask >>= 1;
       length++;
     }
-    let value = isId ? first : first & (mask - 1);
-    let allOnes = !isId && (first & (mask - 1)) === mask - 1;
-    if (length > 1) {
-      const rest = await this.readBytes(length - 1);
-      for (const byte of rest) {
-        value = value * 256 + byte;
-        if (byte !== 0xff) allOnes = false;
-      }
+    await this.ensure(length);
+    index = this.pos - this.bufferStart;
+    const head = this.buffer[index];
+    let value = isId ? head : head & (mask - 1);
+    let allOnes = !isId && (head & (mask - 1)) === mask - 1;
+    for (let i = 1; i < length; i++) {
+      const byte = this.buffer[index + i];
+      value = value * 256 + byte;
+      if (byte !== 0xff) allOnes = false;
     }
+    this.pos += length;
     return { value, length, unknown: allOnes };
   }
 
   skip(n: number): void {
     this.pos += n;
-    this.report();
   }
 
   setPos(pos: number): void {
@@ -334,6 +345,80 @@ function parseTracks(payload: Uint8Array): { videoTrack: number | null; primaryT
   return { videoTrack, primaryTrack };
 }
 
+function hasCuesAtEnd(tail: Uint8Array, tailStart: number, fileSize: number): boolean {
+  const cueId = encodeId(ID.CUES);
+  for (let i = tail.length - cueId.length; i >= 0; i--) {
+    let match = true;
+    for (let j = 0; j < cueId.length; j++) {
+      if (tail[i + j] !== cueId[j]) {
+        match = false;
+        break;
+      }
+    }
+    if (!match) continue;
+    try {
+      const size = parseVint(tail, i + cueId.length, false);
+      if (!size.unknown && tailStart + i + cueId.length + size.length + size.value === fileSize) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * Fast O(1) metadata probe: reads only the header (Info/Duration) and the tail
+ * (Cues is the last element of files written by our remuxer). Files that
+ * already have Duration+Cues (saved by the recorder after remux, or other
+ * well-formed WebM/MKV) skip the full cluster scan entirely.
+ */
+async function probeSeekableWebm(file: Blob): Promise<number | null> {
+  if (file.size < 32) return null;
+  try {
+    const headLength = Math.min(file.size, 1024 * 1024);
+    const head = new Uint8Array(await file.slice(0, headLength).arrayBuffer());
+    let pos = 0;
+    const ebmlId = parseVint(head, pos, true);
+    if (ebmlId.value !== ID.EBML) return null;
+    pos += ebmlId.length;
+    const ebmlSize = parseVint(head, pos, false);
+    if (ebmlSize.unknown) return null;
+    pos += ebmlSize.length + ebmlSize.value;
+    const segmentId = parseVint(head, pos, true);
+    if (segmentId.value !== ID.SEGMENT) return null;
+    pos += segmentId.length;
+    const segmentSize = parseVint(head, pos, false);
+    pos += segmentSize.length;
+
+    let durationMs: number | null = null;
+    while (pos < head.length) {
+      const id = parseVint(head, pos, true);
+      pos += id.length;
+      const size = parseVint(head, pos, false);
+      pos += size.length;
+      if (size.unknown || pos + size.value > head.length) break;
+      if (id.value === ID.INFO) {
+        const info = parseInfo(head.subarray(pos, pos + size.value));
+        if (info.duration === null) return null;
+        durationMs = (info.duration * info.timecodeScale) / 1_000_000;
+        break;
+      }
+      if (id.value === ID.CLUSTER || id.value === ID.CUES) break;
+      pos += size.value;
+    }
+    if (durationMs === null || !Number.isFinite(durationMs) || durationMs <= 0) return null;
+
+    const tailLength = Math.min(file.size, 2 * 1024 * 1024);
+    const tailStart = file.size - tailLength;
+    const tail = new Uint8Array(await file.slice(tailStart).arrayBuffer());
+    return hasCuesAtEnd(tail, tailStart, file.size) ? durationMs : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * MediaRecorder writes Matroska/WebM with unknown-size Clusters, no Duration
  * and no Cues. Chrome can play such a file from the beginning but seeking
@@ -342,6 +427,11 @@ function parseTracks(payload: Uint8Array): { videoTrack: number | null; primaryT
  * slices (no full-file copy) and appends Cues pointing at video keyframes.
  */
 export async function remuxWebm(file: Blob, options: RemuxOptions = {}): Promise<RemuxResult> {
+  const probedDuration = await probeSeekableWebm(file);
+  if (probedDuration !== null) {
+    options.onProgress?.(1);
+    return { blob: file, durationMs: probedDuration, remuxed: false };
+  }
   const reader = new BlobReader(file, options.onProgress, options.chunkSize);
 
   const ebmlId = await reader.readVint(true);
@@ -435,7 +525,7 @@ export async function remuxWebm(file: Blob, options: RemuxOptions = {}): Promise
           clusterTimecode = parseUint(bytes);
         } else if (childId.value === ID.SIMPLE_BLOCK) {
           const headerLength = Math.min(childSize.value, 12);
-          const header = await reader.readBytes(headerLength);
+          const header = await reader.peek(headerLength);
           let headerPos = 0;
           let blockTrack = 0;
           if (headerLength > 0) {
@@ -470,7 +560,7 @@ export async function remuxWebm(file: Blob, options: RemuxOptions = {}): Promise
               };
             }
           }
-          reader.skip(childSize.value - headerLength);
+          reader.skip(childSize.value);
         } else {
           reader.skip(childSize.value);
         }
