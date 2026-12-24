@@ -483,7 +483,7 @@ function toggleMute(): void {
 
 async function toggleFullscreen(): Promise<void> {
   try {
-    if (document.fullscreenElement === videoShell) {
+    if (document.fullscreenElement) {
       await document.exitFullscreen();
     } else {
       await videoShell.requestFullscreen();

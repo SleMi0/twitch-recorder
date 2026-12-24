@@ -33,14 +33,30 @@ describe('shortcutAction', () => {
     expect(shortcutAction(key('p'))).toEqual({ type: 'prev' });
   });
 
-  it('ignores typing targets, modifier combos and unknown keys', () => {
+  it('uses physical key codes when the layout produces non-Latin letters', () => {
+    expect(shortcutAction(key('а', { code: 'KeyF' }))).toEqual({ type: 'fullscreen' });
+    expect(shortcutAction(key('л', { code: 'KeyK' }))).toEqual({ type: 'toggle' });
+    expect(shortcutAction(key('ь', { code: 'KeyM' }))).toEqual({ type: 'mute' });
+    expect(shortcutAction(key('и', { code: 'KeyB' }))).toBeNull();
+    expect(shortcutAction(key('а', { code: 'KeyF', ctrlKey: true }))).toBeNull();
+  });
+
+  it('ignores text entry targets, modifier combos and unknown keys', () => {
     expect(shortcutAction(key(' ', { target: { tagName: 'INPUT', isContentEditable: false } }))).toBeNull();
-    expect(shortcutAction(key('k', { target: { tagName: 'SELECT', isContentEditable: false } }))).toBeNull();
+    expect(shortcutAction(key('f', { target: { tagName: 'INPUT', type: 'text' } }))).toBeNull();
+    expect(shortcutAction(key('f', { target: { tagName: 'TEXTAREA' } }))).toBeNull();
     expect(shortcutAction(key('k', { target: { tagName: 'DIV', isContentEditable: true } }))).toBeNull();
     expect(shortcutAction(key('k', { ctrlKey: true }))).toBeNull();
     expect(shortcutAction(key('f', { metaKey: true }))).toBeNull();
     expect(shortcutAction(key('m', { altKey: true }))).toBeNull();
     expect(shortcutAction(key('x'))).toBeNull();
     expect(shortcutAction(key('Enter'))).toBeNull();
+  });
+
+  it('keeps shortcuts working while a slider or select has focus', () => {
+    expect(shortcutAction(key('f', { target: { tagName: 'INPUT', type: 'range' } }))).toEqual({ type: 'fullscreen' });
+    expect(shortcutAction(key(' ', { target: { tagName: 'INPUT', type: 'range' } }))).toEqual({ type: 'toggle' });
+    expect(shortcutAction(key('f', { target: { tagName: 'SELECT' } }))).toEqual({ type: 'fullscreen' });
+    expect(shortcutAction(key('а', { code: 'KeyF', target: { tagName: 'SELECT' } }))).toEqual({ type: 'fullscreen' });
   });
 });
