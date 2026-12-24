@@ -46,7 +46,11 @@ body {
 body {
   position: relative;
   width: 372px;
-  overflow: hidden;
+  max-height: 600px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(185, 156, 255, 0.35) transparent;
   color: var(--ink);
   background: var(--bg);
   font-family: "Manrope Variable", ui-sans-serif, system-ui, sans-serif;
@@ -516,3 +520,34 @@ select:focus-visible {
     transition: none !important;
   }
 }
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #d7cfea;
+  cursor: pointer;
+  user-select: none;
+}
+
+.toggle-row input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #8a45ff;
+  cursor: pointer;
+}
+
+.field-hint {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: #9c93b5;
+}
+
+.field-hint.is-on {
+  color: #c9b8ff;
+}
+
