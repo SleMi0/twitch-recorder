@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { overlayConfigFor } from '../src/overlay/config';
 import { panelRect } from '../src/overlay/placement';
 import type { ChatMessage } from '../src/shared/types';
+import { buildRawWebm } from './webmFixture';
 
 const hlsMock = vi.hoisted(() => ({
   instances: [] as any[],
@@ -324,8 +325,8 @@ async function setup(): Promise<Setup> {
         this.onstop?.();
       });
     }
-    emitData(text: string) {
-      this.ondataavailable?.({ data: new Blob([text]) });
+    emitData(data: string | Blob) {
+      this.ondataavailable?.({ data: typeof data === 'string' ? new Blob([data]) : data });
     }
     emitError(message: string) {
       this.onerror?.({ error: { message } } as any);
@@ -538,6 +539,25 @@ describe('offscreen recorder lifecycle', () => {
     await waitFor(() => h.sent.some((m) => m.type === 'REC_SAVE_READY'));
     expect(h.sent.find((m) => m.type === 'REC_SAVE_READY')).toMatchObject({ size: 3 });
     expect(h.audioContextCreated()).toBe(0);
+  });
+
+  it('adds the recording duration to the saved filename', async () => {
+    const h = await setup();
+    expect(await h.send(startMsg('s1'))).toEqual({ ok: true });
+    h.recorders[0].emitData(
+      new Blob([buildRawWebm() as unknown as BlobPart], { type: 'video/webm' }),
+    );
+    await microtasks();
+    await h.send({ target: 'offscreen', type: 'OFFSCREEN_STOP' });
+    await waitFor(() => h.sent.some((m) => m.type === 'REC_SAVE_READY'));
+    const ready = h.sent.find((m) => m.type === 'REC_SAVE_READY');
+    expect(ready).toMatchObject({
+      target: 'background',
+      sessionId: 's1',
+      filename: 'twitch/caedrel-20261222-120000-1s.webm',
+    });
+    expect(ready.size).toBeGreaterThan(3);
+    expect(await h.send({ target: 'offscreen', type: 'OFFSCREEN_SAVE_DONE' })).toEqual({ ok: true });
   });
 
   it('auto-finalizes and saves the recording when the HLS stream ends', async () => {

@@ -827,6 +827,9 @@ async function finalizeSession(session: Session, notifyTrackEnded: boolean): Pro
     const rawFile = await store.finalize();
     const prepared = await prepareRecordingFile(rawFile, (blob) => remuxClient(blob));
     const file = prepared.file;
+    if (prepared.durationMs > 0) {
+      session.filename = buildDownloadFilename(session.channel, session.startedAt, prepared.durationMs);
+    }
     session.pendingFile = file;
     const blobUrl = URL.createObjectURL(file);
     session.blobUrl = blobUrl;

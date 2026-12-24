@@ -26,7 +26,26 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-export function buildDownloadFilename(channel: string, startedAt: number): string {
+/**
+ * Formats a recording duration for use in a filename: `15s`, `1m05s`,
+ * `2h03m04s`. Returns null when the duration is missing or invalid.
+ */
+export function formatRecordingDuration(durationMs: number): string | null {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return null;
+  const totalSeconds = Math.round(durationMs / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) return `${hours}h${pad2(minutes)}m${pad2(seconds)}s`;
+  if (minutes > 0) return `${minutes}m${pad2(seconds)}s`;
+  return `${seconds}s`;
+}
+
+export function buildDownloadFilename(
+  channel: string,
+  startedAt: number,
+  durationMs?: number,
+): string {
   const d = new Date(startedAt);
   const y = d.getFullYear();
   const mo = pad2(d.getMonth() + 1);
@@ -34,5 +53,7 @@ export function buildDownloadFilename(channel: string, startedAt: number): strin
   const hh = pad2(d.getHours());
   const mi = pad2(d.getMinutes());
   const ss = pad2(d.getSeconds());
-  return `twitch/${channel}-${y}${mo}${da}-${hh}${mi}${ss}.webm`;
+  const duration = durationMs === undefined ? null : formatRecordingDuration(durationMs);
+  const suffix = duration ? `-${duration}` : '';
+  return `twitch/${channel}-${y}${mo}${da}-${hh}${mi}${ss}${suffix}.webm`;
 }
