@@ -38,18 +38,21 @@ function wrapMessage(
   const lines: OverlayLine[] = [];
   let current: OverlayToken[] = [];
   let currentWidth = 0;
+  let currentHeight = cfg.lineHeight;
 
   const flush = () => {
     if (current.length === 0) return;
-    lines.push({ tokens: current, width: currentWidth, height: cfg.lineHeight });
+    lines.push({ tokens: current, width: currentWidth, height: currentHeight });
     current = [];
     currentWidth = 0;
+    currentHeight = cfg.lineHeight;
   };
 
-  const pushAtom = (token: OverlayToken, width: number) => {
+  const pushAtom = (token: OverlayToken, width: number, height = cfg.lineHeight) => {
     if (currentWidth + width > cfg.maxWidth && current.length > 0) flush();
     current.push(token);
     currentWidth += width;
+    if (height > currentHeight) currentHeight = height;
   };
 
   const pushText = (text: string, color: string) => {
@@ -107,6 +110,7 @@ function wrapMessage(
       const hasStatic = hasEmote(part.src);
       const hasAnimated = part.animatedSrc ? hasEmote(part.animatedSrc) : false;
       if (hasStatic || hasAnimated) {
+        const box = emoteBoxSize(cfg, part.src);
         pushAtom(
           {
             type: 'emote',
@@ -114,7 +118,8 @@ function wrapMessage(
             src: part.src,
             ...(part.animatedSrc ? { animatedSrc: part.animatedSrc } : {}),
           },
-          emoteBoxSize(cfg, part.src),
+          box,
+          Math.max(cfg.lineHeight, box),
         );
       } else if (part.alt.trim() !== '') {
         pushText(part.alt, '#ffffff');
@@ -157,14 +162,16 @@ export function layoutOverlay(
   const columnWidth = cfg.maxWidth + 2 * cfg.padding;
   for (const block of visible) block.width = columnWidth;
 
-  // Keep whole messages from newest to oldest while the line budget allows.
+  // Keep whole messages from newest to oldest within the fixed panel height
+  // budget (bigger emotes make lines taller, so count pixels, not lines).
   const kept: OverlayBlock[] = [];
-  let remaining = cfg.maxLines;
+  let remaining = cfg.maxLines * cfg.lineHeight;
   for (let i = visible.length - 1; i >= 0; i--) {
     const block = visible[i];
-    if (block.lines.length > remaining) continue;
+    const blockHeight = block.lines.reduce((sum, line) => sum + line.height, 0);
+    if (blockHeight > remaining) continue;
     kept.push(block);
-    remaining -= block.lines.length;
+    remaining -= blockHeight;
   }
   kept.reverse();
   return kept;

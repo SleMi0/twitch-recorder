@@ -1,7 +1,9 @@
 import type { OverlayConfig } from './config';
 
-/** 7TV emotes are rendered noticeably larger than native Twitch emotes. */
-export const SEVEN_TV_EMOTE_SCALE = 1.35;
+/** Emotes are rendered noticeably larger than chat text, as in native Twitch/7TV chat. */
+export const EMOTE_SCALE = 1.35;
+/** 7TV emotes are rendered larger than native Twitch emotes. */
+export const SEVEN_TV_EMOTE_SCALE = 1.8;
 
 export function isSevenTvEmote(src: string): boolean {
   try {
@@ -13,5 +15,5 @@ export function isSevenTvEmote(src: string): boolean {
 }
 
 export function emoteBoxSize(cfg: OverlayConfig, src: string): number {
-  return isSevenTvEmote(src) ? Math.round(cfg.fontSize * SEVEN_TV_EMOTE_SCALE) : cfg.fontSize;
+  return Math.round(cfg.fontSize * (isSevenTvEmote(src) ? SEVEN_TV_EMOTE_SCALE : EMOTE_SCALE));
 }

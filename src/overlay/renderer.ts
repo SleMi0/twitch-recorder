@@ -365,8 +365,10 @@ export function drawOverlay(
 
   if (blocks.length === 0) return;
 
+  const blockHeightOf = (b: OverlayBlock): number =>
+    b.lines.reduce((sum, line) => sum + line.height, 0);
   const totalHeight =
-    blocks.reduce((n, b) => n + b.lines.length * cfg.lineHeight, 0) + gap * (blocks.length - 1);
+    blocks.reduce((n, b) => n + blockHeightOf(b), 0) + gap * (blocks.length - 1);
   let y = panelY + panelHeight - innerPad - totalHeight;
   const font = overlayFont(cfg.fontSize);
   const strokeWidth = Math.max(2, Math.round(cfg.fontSize * 0.075));
@@ -375,8 +377,7 @@ export function drawOverlay(
   const shadowOffsetY = Math.max(1, Math.round(cfg.fontSize * 0.05));
 
   for (const block of blocks) {
-    const blockHeight = block.lines.length * cfg.lineHeight;
-    const stroke = Math.max(0, Math.round((cfg.lineHeight - cfg.fontSize) / 2));
+    const blockHeight = blockHeightOf(block);
     if (block.firstMessage) {
       drawFirstMessageHighlight(
         ctx,
@@ -393,8 +394,9 @@ export function drawOverlay(
     ctx.globalAlpha = block.opacity;
     let lineY = y;
     for (const line of block.lines) {
+      const lineHeight = line.height;
       let tx = panelX + cfg.padding;
-      const ty = lineY + stroke;
+      const ty = lineY + Math.max(0, Math.round((lineHeight - cfg.fontSize) / 2));
       ctx.font = font;
       for (const token of line.tokens) {
         if (token.type === 'text') {
@@ -420,7 +422,13 @@ export function drawOverlay(
             (token.animatedSrc ? getEmote(token.animatedSrc) : null) ?? getEmote(token.src);
           const size = Math.round(cfg.fontSize * 0.92);
           if (bitmap) {
-            ctx.drawImage(bitmap, tx, ty + Math.round((cfg.fontSize - size) / 2), size, size);
+            ctx.drawImage(
+              bitmap,
+              tx,
+              lineY + Math.round((lineHeight - size) / 2),
+              size,
+              size,
+            );
           }
           tx += cfg.fontSize;
         } else {
@@ -431,7 +439,7 @@ export function drawOverlay(
             ctx.drawImage(
               bitmap,
               tx,
-              ty + Math.round((cfg.fontSize - size) / 2),
+              lineY + Math.round((lineHeight - size) / 2),
               size,
               size,
             );
@@ -448,7 +456,7 @@ export function drawOverlay(
           }
         }
       }
-      lineY += cfg.lineHeight;
+      lineY += lineHeight;
     }
     y += blockHeight + gap;
   }

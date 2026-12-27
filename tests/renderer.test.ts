@@ -337,8 +337,35 @@ describe('drawOverlay', () => {
     }];
     drawOverlay(ctx as any, cfg, blocks, () => bitmap, 400, 300);
     const sizes = ctx.drawImage.mock.calls.map((call: any[]) => call[3]);
-    // 7TV emote: round(10 * 1.35) = 14; native: 10; badge: round(10 * 0.92) = 9
-    expect(sizes).toEqual([14, 10, 9]);
+    // 7TV emote: round(10 * 1.8) = 18; native: round(10 * 1.35) = 14; badge: round(10 * 0.92) = 9
+    expect(sizes).toEqual([18, 14, 9]);
+  });
+
+  it('centers text and emotes inside taller lines that contain big emotes', () => {
+    const { ctx } = fakeCtx();
+    const bitmap = { width: 64, height: 64 } as unknown as ImageBitmap;
+    const blocks: OverlayBlock[] = [{
+      id: 'tall',
+      width: 200,
+      opacity: 1,
+      lines: [{
+        width: 150,
+        height: 24,
+        tokens: [
+          { type: 'text', text: 'hi', color: '#fff' },
+          { type: 'emote', alt: 'KEKW', src: 'https://cdn.7tv.app/emote/k1/2x.webp' },
+        ],
+      }],
+    }];
+    drawOverlay(ctx as any, cfg, blocks, () => bitmap, 400, 300);
+    const innerPad = Math.max(2, Math.round(cfg.padding * 0.5));
+    const gap = Math.max(2, Math.round(cfg.fontSize * 0.26));
+    const panelHeight = cfg.maxLines * cfg.lineHeight + (cfg.maxLines - 1) * gap + innerPad * 2;
+    const lineY = 300 - cfg.marginBottom - panelHeight + panelHeight - innerPad - 24;
+    const textCall = ctx.fillText.mock.calls.find((c: any[]) => c[0] === 'hi');
+    expect(textCall?.[2]).toBe(lineY + Math.round((24 - cfg.fontSize) / 2));
+    const emoteCall = ctx.drawImage.mock.calls[0];
+    expect(emoteCall[2]).toBe(lineY + Math.round((24 - 18) / 2));
   });
 
   it('detects blocks that contain animated 7TV paints or badges', () => {

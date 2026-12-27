@@ -44,18 +44,34 @@ describe('layoutOverlay', () => {
     expect(blocks.reduce((n, b) => n + b.lines.length, 0)).toBe(3);
   });
 
-  it('measures emotes as fontSize squares, except larger 7TV emotes', () => {
+  it('measures emotes larger than text, with 7TV emotes the largest', () => {
     const m: ChatMessage = { id: 'e', ts: 1, author: 'a', color: '#fff', parts: [{ type: 'emote', alt: 'Kappa', src: 'https://x/k' }] };
     const [block] = layoutOverlay([m], 1, cfg, measure);
-    expect(block.lines[0].width).toBe(measure('a: ', 10) + 10);
+    const nativeBox = Math.round(10 * 1.35);
+    expect(nativeBox).toBe(14);
+    expect(block.lines[0].width).toBe(measure('a: ', 10) + nativeBox);
+    expect(block.lines[0].height).toBe(nativeBox);
     const sevenTv: ChatMessage = {
       id: 'e7', ts: 1, author: 'a', color: '#fff',
       parts: [{ type: 'emote', alt: 'KEKW', src: 'https://cdn.7tv.app/emote/k1/2x.webp' }],
     };
     const [block7] = layoutOverlay([sevenTv], 1, cfg, measure);
-    const box = Math.round(10 * 1.35);
-    expect(box).toBe(14);
+    const box = Math.round(10 * 1.8);
+    expect(box).toBe(18);
     expect(block7.lines[0].width).toBe(measure('a: ', 10) + box);
+    expect(block7.lines[0].height).toBe(box);
+  });
+
+  it('keeps the fixed panel height budget with taller emote lines', () => {
+    const big: ChatMessage = {
+      id: 'big', ts: 1, author: 'a', color: '#fff',
+      parts: [{ type: 'emote', alt: 'SteerR', src: 'https://cdn.7tv.app/emote/x/2x.gif' }],
+    };
+    const msgs = ['1', '2', '3', '4'].map((id) => ({ ...big, id }));
+    const blocks = layoutOverlay(msgs, 1, cfg, measure);
+    // Budget is maxLines * lineHeight = 4 * 14 = 56px; three 18px emote lines
+    // fit (54px), the fourth would overflow the fixed panel.
+    expect(blocks.map((b) => b.id)).toEqual(['2', '3', '4']);
   });
 
   it('falls back to alt text width when an emote is unavailable', () => {
