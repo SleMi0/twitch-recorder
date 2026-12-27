@@ -104,9 +104,16 @@ function wrapMessage(
 
   for (const part of msg.parts) {
     if (part.type === 'emote') {
-      if (hasEmote(part.src)) {
+      const hasStatic = hasEmote(part.src);
+      const hasAnimated = part.animatedSrc ? hasEmote(part.animatedSrc) : false;
+      if (hasStatic || hasAnimated) {
         pushAtom(
-          { type: 'emote', alt: part.alt, src: part.src },
+          {
+            type: 'emote',
+            alt: part.alt,
+            src: part.src,
+            ...(part.animatedSrc ? { animatedSrc: part.animatedSrc } : {}),
+          },
           emoteBoxSize(cfg, part.src),
         );
       } else if (part.alt.trim() !== '') {

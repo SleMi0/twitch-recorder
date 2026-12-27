@@ -1,5 +1,9 @@
 import { decodeGif } from './gif';
 
+export function isAnimatedGifUrl(src: string): boolean {
+  return /\.gif(?:[?#]|$)/i.test(src);
+}
+
 export interface AnimatedSequence {
   width: number;
   height: number;

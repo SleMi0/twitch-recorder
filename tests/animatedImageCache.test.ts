@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { AnimatedImageCache } from '../src/overlay/animatedImageCache';
+import { AnimatedImageCache, isAnimatedGifUrl } from '../src/overlay/animatedImageCache';
 
 const gifBytes = readFileSync('tests/fixtures/animated.gif');
 
@@ -72,6 +72,13 @@ describe('AnimatedImageCache', () => {
     await cache.load('c');
     expect(cache.get('a')).toBeNull();
     expect(cache.get('c')).not.toBeNull();
+  });
+
+  it('detects GIF URLs with optional query/hash', () => {
+    expect(isAnimatedGifUrl('https://cdn.7tv.app/emote/x/2x.gif')).toBe(true);
+    expect(isAnimatedGifUrl('https://cdn.7tv.app/emote/x/2x.GIF?size=2')).toBe(true);
+    expect(isAnimatedGifUrl('https://cdn.7tv.app/emote/x/2x.webp')).toBe(false);
+    expect(isAnimatedGifUrl('https://x/gif')).toBe(false);
   });
 
   it('keeps recently viewed animated images when evicting', async () => {

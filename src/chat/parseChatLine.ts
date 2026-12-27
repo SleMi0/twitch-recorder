@@ -1,5 +1,6 @@
 import type { ChatBadge, ChatMessage, ChatPart } from '../shared/types';
 import { CHAT_SELECTORS } from './selectors';
+import { sevenTvAnimatedGifUrl } from './sevenTv';
 
 const BADGE_SELECTOR =
   'img.chat-badge, [data-a-target="chat-badge"] img, img[class*="seventv-badge"], [class*="seventv-badge"] img';
@@ -17,7 +18,13 @@ export function parseChatLine(line: Element, id: string, ts: number): ChatMessag
     if (el.tagName === 'IMG') {
       const src = el.getAttribute('src');
       if (!src) continue;
-      parts.push({ type: 'emote', alt: el.getAttribute('alt') ?? '', src });
+      const animatedSrc = sevenTvAnimatedGifUrl(src);
+      parts.push({
+        type: 'emote',
+        alt: el.getAttribute('alt') ?? '',
+        src,
+        ...(animatedSrc ? { animatedSrc } : {}),
+      });
     } else {
       const text = el.textContent;
       if (text) parts.push({ type: 'text', text });

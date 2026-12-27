@@ -89,6 +89,27 @@ describe('layoutOverlay', () => {
     expect('firstMessage' in normalBlock).toBe(false);
   });
 
+  it('carries an animated 7TV emote GIF URL into the emote token', () => {
+    const m: ChatMessage = {
+      id: 'e2', ts: 1, author: 'a', color: '#fff',
+      parts: [
+        {
+          type: 'emote',
+          alt: 'SteerR',
+          src: 'https://cdn.7tv.app/emote/a1/2x.webp',
+          animatedSrc: 'https://cdn.7tv.app/emote/a1/2x.gif',
+        },
+      ],
+    };
+    const [block] = layoutOverlay([m], 1, cfg, measure);
+    expect(block.lines[0].tokens[2]).toEqual({
+      type: 'emote',
+      alt: 'SteerR',
+      src: 'https://cdn.7tv.app/emote/a1/2x.webp',
+      animatedSrc: 'https://cdn.7tv.app/emote/a1/2x.gif',
+    });
+  });
+
   it('carries an animated 7TV badge URL into the badge token', () => {
     const m: ChatMessage = {
       id: 'b2', ts: 1, author: 'a', color: '#fff',

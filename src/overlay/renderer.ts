@@ -3,6 +3,7 @@ import type { OverlayConfig } from './config';
 import { overlayBlockGap, overlayFont, overlayInnerPad } from './config';
 import type { OverlayBlock, OverlayToken } from './layout';
 import { emoteBoxSize } from './emoteMetrics';
+import { isAnimatedGifUrl } from './animatedImageCache';
 import { panelRect, type ChatPlacement } from './placement';
 
 export type OverlayImage = ImageBitmap | HTMLImageElement;
@@ -251,7 +252,7 @@ export function overlayHasAnimatedAssets(blocks: OverlayBlock[]): boolean {
     for (const line of block.lines) {
       for (const token of line.tokens) {
         if (token.type === 'emote') {
-          if (token.animatedSrc) return true;
+          if (token.animatedSrc || isAnimatedGifUrl(token.src)) return true;
         } else if (token.paint) {
           for (const layer of token.paint.layers) {
             if (layer.type === 'image' && layer.animated) return true;

@@ -5,12 +5,14 @@ const USER_ID_QUERY = 'query($login: String!) { user(login: $login) { id } }';
 interface SevenTvFile {
   name: string;
   format?: string;
+  frame_count?: number;
 }
 
 interface SevenTvEmote {
   id?: string;
   name: string;
   data?: {
+    animated?: boolean;
     host?: {
       url?: string;
       files?: SevenTvFile[];
@@ -25,7 +27,18 @@ interface SevenTvSet {
 function pickEmoteUrl(emote: SevenTvEmote): string {
   const host = emote.data?.host;
   const files = host?.files ?? [];
+  const animated =
+    emote.data?.animated === true ||
+    files.some((f) => f.name.toLowerCase().endsWith('.gif') && (f.frame_count ?? 0) > 1);
+  const gif = animated
+    ? files.find((f) => f.name === '2x.gif') ??
+      files.find((f) => f.name === '3x.gif') ??
+      files.find((f) => f.name === '1x.gif') ??
+      files.find((f) => f.name === '4x.gif') ??
+      files.find((f) => f.name.toLowerCase().endsWith('.gif'))
+    : undefined;
   const preferred =
+    gif ??
     files.find((f) => f.name === '2x.webp') ??
     files.find((f) => f.name === '1x.webp') ??
     files.find((f) => f.name === '2x.avif') ??
@@ -37,6 +50,25 @@ function pickEmoteUrl(emote: SevenTvEmote): string {
     return `${base.replace(/\/$/, '')}/${preferred.name}`;
   }
   return `https://cdn.7tv.app/emote/${encodeURIComponent(emote.id ?? emote.name)}/2x.webp`;
+}
+
+/**
+ * Derives the GIF variant of a 7TV emote image URL (used for emote images
+ * injected into Twitch chat by the 7TV browser extension). Static 7TV emotes
+ * have no GIF; callers keep the original URL as a fallback.
+ */
+export function sevenTvAnimatedGifUrl(src: string): string | undefined {
+  try {
+    const url = new URL(src);
+    const host = url.hostname.toLowerCase();
+    if (host !== '7tv.app' && !host.endsWith('.7tv.app')) return undefined;
+    const match = url.pathname.match(/^(\/emote\/[^/]+\/)([1-4])x\.(?:webp|avif|png)$/i);
+    if (!match) return undefined;
+    url.pathname = `${match[1]}${match[2]}x.gif`;
+    return url.toString();
+  } catch {
+    return undefined;
+  }
 }
 
 function addEmotes(map: Map<string, string>, set: SevenTvSet | null | undefined): void {

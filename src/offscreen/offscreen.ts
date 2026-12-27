@@ -7,7 +7,7 @@ import { drawCompositedFrame } from '../recorder/compositor';
 import { prepareRecordingFile } from '../recorder/prepareRecordingFile';
 import { createRemuxClient } from '../player/remuxClient';
 import { overlayConfigFor, overlayFont, type OverlayConfig } from '../overlay/config';
-import { AnimatedImageCache } from '../overlay/animatedImageCache';
+import { AnimatedImageCache, isAnimatedGifUrl } from '../overlay/animatedImageCache';
 import { EmoteCache } from '../overlay/emoteCache';
 import {
   drawOverlay,
@@ -70,14 +70,15 @@ const buffer = new ChatBuffer(CHAT_BUFFER_LIMIT);
 const cosmeticsService = new SevenTvCosmeticsService((input, init) => fetch(input, init));
 const animatedImages = new AnimatedImageCache({
   fetch: (input, init) => fetch(input, init),
+  maxEntries: 128,
 });
 const remuxClient = createRemuxClient();
-const ANIMATION_FRAME_MS = 65;
+const ANIMATION_FRAME_MS = 30;
 
 function lookupImage(src: string): OverlayImage | null {
-  // 7TV animated paints/badges are decoded frame-by-frame from GIF; all other
-  // images (emotes, static paints/badges) go through the bitmap cache.
-  if (/\.gif(?:[?#]|$)/i.test(src)) return animatedImages.get(src);
+  // 7TV animated emotes/paints/badges are decoded frame-by-frame from GIF;
+  // all other images (static emotes, static paints/badges) use the bitmap cache.
+  if (isAnimatedGifUrl(src)) return animatedImages.get(src);
   return emoteCache.get(src);
 }
 
@@ -332,7 +333,7 @@ function drawTick(session: Session): void {
       Date.now(),
       cfg,
       measure,
-      (src) => emoteCache.get(src) !== null,
+      (src) => lookupImage(src) !== null,
       100,
       100,
     );

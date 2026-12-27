@@ -1,6 +1,6 @@
 export type ChatPart =
   | { type: 'text'; text: string }
-  | { type: 'emote'; alt: string; src: string };
+  | { type: 'emote'; alt: string; src: string; animatedSrc?: string };
 
 export interface ChatBadge {
   alt: string;

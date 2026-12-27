@@ -356,6 +356,15 @@ describe('drawOverlay', () => {
       }],
     };
     expect(overlayHasAnimatedAssets([animatedBadge])).toBe(true);
+    const animatedEmote: OverlayBlock = {
+      id: 'e', width: 100, opacity: 1,
+      lines: [{
+        width: 50,
+        height: 14,
+        tokens: [{ type: 'emote', alt: 'SteerR', src: 'https://cdn.7tv.app/emote/x/2x.gif' }],
+      }],
+    };
+    expect(overlayHasAnimatedAssets([animatedEmote])).toBe(true);
     const animatedPaint: OverlayBlock = {
       id: 'p', width: 100, opacity: 1,
       lines: [{

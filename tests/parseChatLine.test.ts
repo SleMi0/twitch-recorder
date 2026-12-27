@@ -49,7 +49,25 @@ describe('parseChatLine', () => {
     const el = new DOMParser().parseFromString(html, 'text/html').body.firstElementChild!;
     expect(parseChatLine(el, 'm5', 5000)?.parts).toEqual([
       { type: 'text', text: 'nice ' },
-      { type: 'emote', alt: 'KEKW', src: 'https://cdn.7tv.app/emote/k1/2x.webp' },
+      {
+        type: 'emote',
+        alt: 'KEKW',
+        src: 'https://cdn.7tv.app/emote/k1/2x.webp',
+        animatedSrc: 'https://cdn.7tv.app/emote/k1/2x.gif',
+      },
+    ]);
+  });
+
+  it('leaves 7TV GIF emote URLs without a second animated source', () => {
+    const html =
+      '<div class="chat-line__message" data-a-target="chat-line-message">' +
+      '<button data-a-target="chat-message-username">Bob</button>' +
+      '<span data-a-target="chat-line-message-body">' +
+      '<img class="seventv-emote" alt="SteerR" src="https://cdn.7tv.app/emote/k1/2x.gif">' +
+      '</span></div>';
+    const el = new DOMParser().parseFromString(html, 'text/html').body.firstElementChild!;
+    expect(parseChatLine(el, 'm9', 9000)?.parts).toEqual([
+      { type: 'emote', alt: 'SteerR', src: 'https://cdn.7tv.app/emote/k1/2x.gif' },
     ]);
   });
 
