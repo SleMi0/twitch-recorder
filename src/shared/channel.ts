@@ -57,5 +57,8 @@ export function buildDownloadFilename(
   const ss = pad2(d.getSeconds());
   const duration = durationMs === undefined ? null : formatRecordingDuration(durationMs);
   const suffix = duration ? `-${duration}` : '';
-  return `twitch/${channel}-${y}${mo}${da}-${hh}${mi}${ss}${suffix}.webm`;
+  // Chrome ignores chrome.downloads filename for blob URLs and saves the blob
+  // UUID; the offscreen document triggers an anchor download instead, which
+  // keeps this exact name (a path separator would be replaced with "_").
+  return `${channel}-${y}${mo}${da}-${hh}${mi}${ss}${suffix}.webm`;
 }

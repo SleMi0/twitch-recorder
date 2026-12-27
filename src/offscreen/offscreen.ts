@@ -895,6 +895,30 @@ function handleRetrySave(): OkResponse {
   return { ok: true };
 }
 
+function triggerBlobDownload(url: string, filename: string): void {
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename.split('/').pop() || filename;
+  anchor.rel = 'noopener';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+}
+
+function handleTriggerDownload(): OkResponse {
+  const session = current;
+  if (!session || session.phase !== 'pending' || !session.blobUrl) {
+    return { ok: false, error: 'Нет файла для скачивания' };
+  }
+  try {
+    triggerBlobDownload(session.blobUrl, session.filename);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: errorText(err) };
+  }
+}
+
 function handleSaveFailed(): OkResponse {
   const session = current;
   if (session?.blobUrl) {
@@ -975,6 +999,10 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
     }
     case 'OFFSCREEN_RETRY_SAVE': {
       sendResponse(handleRetrySave());
+      return;
+    }
+    case 'OFFSCREEN_TRIGGER_DOWNLOAD': {
+      sendResponse(handleTriggerDownload());
       return;
     }
     case 'OFFSCREEN_SAVE_FAILED': {

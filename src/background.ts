@@ -440,15 +440,18 @@ async function handleSaveReady(
     filename: msg.filename,
   });
   if (next.status !== 'saving') return;
+  stored.downloadId = undefined;
+  await persist(stored);
   try {
-    const downloadId = await chrome.downloads.download({
-      url: msg.blobUrl,
-      filename: msg.filename,
-      conflictAction: 'uniquify',
-      saveAs: false,
-    });
-    stored.downloadId = downloadId;
+    // The offscreen document triggers the download via an anchor so Chrome
+    // keeps the exact filename; onCreated associates the download id.
+    const res = await sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_TRIGGER_DOWNLOAD' });
+    if (res?.ok) return;
+    const error = res?.error ?? 'Не удалось начать скачивание';
+    stored.downloadId = undefined;
+    apply(stored, { type: 'SAVE_FAILED', error });
     await persist(stored);
+    await sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_SAVE_FAILED' }).catch(() => {});
   } catch (err) {
     const error = errorText(err);
     stored.downloadId = undefined;
@@ -456,6 +459,14 @@ async function handleSaveReady(
     await persist(stored);
     await sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_SAVE_FAILED' }).catch(() => {});
   }
+}
+
+async function handleDownloadCreated(item: chrome.downloads.DownloadItem): Promise<void> {
+  const stored = await load();
+  if (stored.session.status !== 'saving' || !stored.session.blobUrl) return;
+  if (item.url !== stored.session.blobUrl) return;
+  stored.downloadId = item.id;
+  await persist(stored);
 }
 
 async function stopRecordingForTabLoss(stored: StoredState): Promise<void> {
@@ -583,6 +594,10 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
     void enqueue(() => handlePageLeaving(sessionId));
   }
   return undefined;
+});
+
+chrome.downloads.onCreated.addListener((item) => {
+  void enqueue(() => handleDownloadCreated(item));
 });
 
 chrome.downloads.onChanged.addListener((delta) => {

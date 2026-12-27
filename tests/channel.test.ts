@@ -19,17 +19,17 @@ describe('channelFromUrl', () => {
 describe('buildDownloadFilename', () => {
   it('formats local time and channel folder', () => {
     expect(buildDownloadFilename('shroud', new Date(2026, 11, 22, 9, 5, 7).getTime()))
-      .toBe('twitch/shroud-20261222-090507.webm');
+      .toBe('shroud-20261222-090507.webm');
   });
 
   it('appends the recording duration when available', () => {
     const startedAt = new Date(2026, 11, 22, 9, 5, 7).getTime();
     expect(buildDownloadFilename('shroud', startedAt, 3_723_000))
-      .toBe('twitch/shroud-20261222-090507-1h02m03s.webm');
+      .toBe('shroud-20261222-090507-1h02m03s.webm');
     expect(buildDownloadFilename('shroud', startedAt, 14_713))
-      .toBe('twitch/shroud-20261222-090507-15s.webm');
+      .toBe('shroud-20261222-090507-15s.webm');
     expect(buildDownloadFilename('shroud', startedAt, 0))
-      .toBe('twitch/shroud-20261222-090507.webm');
+      .toBe('shroud-20261222-090507.webm');
   });
 });
 

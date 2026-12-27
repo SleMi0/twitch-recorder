@@ -39,6 +39,7 @@ const waitFor = async (pred: () => boolean | Promise<boolean>, timeout = 2000): 
 async function createHarness(): Promise<Harness> {
   const runtimeListeners: Listener[] = [];
   const downloadListeners: Listener[] = [];
+  const createdListeners: Listener[] = [];
   const tabUpdatedListeners: Listener[] = [];
   const tabRemovedListeners: Listener[] = [];
   const storage: Record<string, any> = {};
@@ -110,6 +111,27 @@ async function createHarness(): Promise<Harness> {
           if (!offscreenExists) {
             throw new Error('Could not establish connection. Receiving end does not exist.');
           }
+          if (msg.type === 'OFFSCREEN_TRIGGER_DOWNLOAD') {
+            if (downloadFailure) return { ok: false, error: downloadFailure.message };
+            const response = await offscreenResponder(msg);
+            if (response?.ok) {
+              const session = storage.session;
+              const item = {
+                id: nextDownloadId++,
+                url: session?.blobUrl,
+                filename: session?.filename,
+                state: 'in_progress',
+              };
+              downloads.push({
+                url: session?.blobUrl,
+                filename: session?.filename,
+                conflictAction: 'uniquify',
+                saveAs: false,
+              });
+              for (const cb of [...createdListeners]) cb(item);
+            }
+            return response;
+          }
           return await offscreenResponder(msg);
         }
         return undefined;
@@ -135,11 +157,10 @@ async function createHarness(): Promise<Harness> {
       onRemoved: { addListener: (cb: Listener) => tabRemovedListeners.push(cb) },
     },
     downloads: {
-      download: async (opts: any) => {
-        if (downloadFailure) throw downloadFailure;
-        downloads.push(opts);
-        return nextDownloadId++;
+      download: async () => {
+        throw new Error('chrome.downloads.download must not be used for blob recordings');
       },
+      onCreated: { addListener: (cb: Listener) => createdListeners.push(cb) },
       onChanged: { addListener: (cb: Listener) => downloadListeners.push(cb) },
     },
     cookies: {
@@ -259,6 +280,7 @@ describe('background orchestration', () => {
     expect(h.offscreenMessages.some((m) => m.type === 'OFFSCREEN_STOP')).toBe(true);
 
     await reachSaveReady(h, started.sessionId);
+    expect(h.offscreenMessages.some((m) => m.type === 'OFFSCREEN_TRIGGER_DOWNLOAD')).toBe(true);
     expect(h.downloads[0]).toMatchObject({
       url: 'blob:first',
       filename: 'twitch/caedrel-20261222-120000.webm',

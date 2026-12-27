@@ -507,7 +507,7 @@ describe('offscreen recorder lifecycle', () => {
       target: 'background',
       sessionId: 's1',
       blobUrl: 'blob:fake-1',
-      filename: 'twitch/caedrel-20261222-120000.webm',
+      filename: 'caedrel-20261222-120000.webm',
       size: 3,
     });
     expect(h.storage.files.size).toBe(1);
@@ -554,9 +554,23 @@ describe('offscreen recorder lifecycle', () => {
     expect(ready).toMatchObject({
       target: 'background',
       sessionId: 's1',
-      filename: 'twitch/caedrel-20261222-120000-1s.webm',
+      filename: 'caedrel-20261222-120000-1s.webm',
     });
     expect(ready.size).toBeGreaterThan(3);
+    const clicked: Array<{ href: string; download: string }> = [];
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        clicked.push({ href: this.href, download: this.download });
+      });
+    try {
+      expect(await h.send({ target: 'offscreen', type: 'OFFSCREEN_TRIGGER_DOWNLOAD' })).toEqual({
+        ok: true,
+      });
+    } finally {
+      clickSpy.mockRestore();
+    }
+    expect(clicked).toEqual([{ href: 'blob:fake-1', download: 'caedrel-20261222-120000-1s.webm' }]);
     expect(await h.send({ target: 'offscreen', type: 'OFFSCREEN_SAVE_DONE' })).toEqual({ ok: true });
   });
 
@@ -579,7 +593,7 @@ describe('offscreen recorder lifecycle', () => {
     expect(h.sent.some((m) => m.type === 'REC_ERROR')).toBe(false);
     expect(h.sent.find((m) => m.type === 'REC_SAVE_READY')).toMatchObject({
       sessionId: 'h1',
-      filename: 'twitch/caedrel-20261222-120000.webm',
+      filename: 'caedrel-20261222-120000.webm',
       size: 3,
     });
     expect(h.recorders[0].state).toBe('inactive');

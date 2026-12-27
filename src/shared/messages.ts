@@ -102,6 +102,10 @@ export interface OffscreenDiscardMessage {
   target: 'offscreen';
   type: 'OFFSCREEN_DISCARD';
 }
+export interface OffscreenTriggerDownloadMessage {
+  target: 'offscreen';
+  type: 'OFFSCREEN_TRIGGER_DOWNLOAD';
+}
 // Content -> offscreen
 export interface ChatMessageToOffscreen {
   target: 'offscreen';
@@ -117,6 +121,7 @@ export type OffscreenIncoming =
   | OffscreenSaveDoneMessage
   | OffscreenSaveFailedMessage
   | OffscreenDiscardMessage
+  | OffscreenTriggerDownloadMessage
   | ChatMessageToOffscreen;
 
 // Offscreen -> background
