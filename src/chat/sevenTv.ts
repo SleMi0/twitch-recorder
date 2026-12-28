@@ -1,4 +1,5 @@
 const TWITCH_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
+import { fetchWithTimeout } from '../shared/fetchTimeout';
 
 const USER_ID_QUERY = 'query($login: String!) { user(login: $login) { id } }';
 
@@ -84,13 +85,14 @@ function addEmotes(map: Map<string, string>, set: SevenTvSet | null | undefined)
 export async function fetch7tvEmotes(
   channel: string,
   fetchFn: typeof fetch = fetch,
+  timeoutMs = 5000,
 ): Promise<Map<string, string>> {
   const login = channel.trim().toLowerCase();
   const emotes = new Map<string, string>();
 
   const fetchJson = async <T>(url: string): Promise<T | null> => {
     try {
-      const res = await fetchFn(url);
+      const res = await fetchWithTimeout(fetchFn, url, {}, timeoutMs);
       if (!res.ok) return null;
       return (await res.json()) as T;
     } catch {
@@ -100,11 +102,16 @@ export async function fetch7tvEmotes(
 
   let channelId: string | null = null;
   try {
-    const res = await fetchFn('https://gql.twitch.tv/gql', {
-      method: 'POST',
-      headers: { 'Client-ID': TWITCH_CLIENT_ID, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: USER_ID_QUERY, variables: { login } }),
-    });
+    const res = await fetchWithTimeout(
+      fetchFn,
+      'https://gql.twitch.tv/gql',
+      {
+        method: 'POST',
+        headers: { 'Client-ID': TWITCH_CLIENT_ID, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: USER_ID_QUERY, variables: { login } }),
+      },
+      timeoutMs,
+    );
     if (res.ok) {
       const json = (await res.json()) as { data?: { user?: { id?: string } | null } };
       channelId = json.data?.user?.id ?? null;

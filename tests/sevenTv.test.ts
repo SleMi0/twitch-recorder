@@ -58,6 +58,19 @@ describe('fetch7tvEmotes', () => {
     await expect(fetch7tvEmotes('x', failing as unknown as typeof fetch)).resolves.toEqual(new Map());
   });
 
+  it('times out stalled emote set requests instead of blocking startup', async () => {
+    const stalled = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+    const started = Date.now();
+    const emotes = await fetch7tvEmotes('shroud', stalled as unknown as typeof fetch, 20);
+    expect(emotes.size).toBe(0);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
   it('prefers the GIF variant for animated 7TV emotes', async () => {
     const fetchMock = vi.fn(async (url: string) => {
       if (url === 'https://gql.twitch.tv/gql') {

@@ -447,6 +447,14 @@ describe('background orchestration', () => {
     expect(h.downloads[0].filename).toMatch(/^twitch\/shroud-\d{8}-\d{6}\.webm$/);
   });
 
+  it('fails cleanly and stops the content-script chat watcher when offscreen start fails', async () => {
+    const h = await createHarness();
+    h.setOffscreenResponder((msg) => (msg.type === 'OFFSCREEN_START' ? { ok: false, error: 'boom' } : { ok: true }));
+    expect(await h.startRecording()).toEqual({ ok: false, error: 'boom' });
+    expect(await h.state()).toMatchObject({ status: 'idle', error: 'boom' });
+    await waitFor(() => h.sentToTabs.some((x) => x.message.type === 'CHAT_STOP'));
+  });
+
   it('rejects START_HLS with an invalid channel or while busy', async () => {
     const h = await createHarness();
     expect(await h.sendPopup({ type: 'START_HLS', channel: 'bad name!' })).toEqual({

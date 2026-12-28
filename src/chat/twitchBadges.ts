@@ -1,4 +1,5 @@
 import type { ChatBadge } from '../shared/types';
+import { fetchWithTimeout } from '../shared/fetchTimeout';
 
 const TWITCH_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
 const GLOBAL_BADGES_HASH = '9db27e18d61ee393ccfdec8c7d90f14f9a11266298c2e5eb808550b77d7bcdf6';
@@ -38,6 +39,7 @@ function addBadges(map: BadgeMap, badges: RawBadge[] | undefined): void {
 export async function fetchTwitchBadges(
   channelLogin: string,
   fetchFn: typeof fetch = fetch,
+  timeoutMs = 5000,
 ): Promise<BadgeMap> {
   const map: BadgeMap = new Map();
   try {
@@ -53,11 +55,16 @@ export async function fetchTwitchBadges(
         extensions: { persistedQuery: { version: 1, sha256Hash: CHANNEL_BADGES_HASH } },
       },
     ];
-    const res = await fetchFn('https://gql.twitch.tv/gql', {
-      method: 'POST',
-      headers: { 'Client-ID': TWITCH_CLIENT_ID, 'Content-Type': 'application/json' },
-      body: JSON.stringify(batch),
-    });
+    const res = await fetchWithTimeout(
+      fetchFn,
+      'https://gql.twitch.tv/gql',
+      {
+        method: 'POST',
+        headers: { 'Client-ID': TWITCH_CLIENT_ID, 'Content-Type': 'application/json' },
+        body: JSON.stringify(batch),
+      },
+      timeoutMs,
+    );
     if (!res.ok) return map;
     const data = (await res.json()) as Array<{
       data?: { badges?: RawBadge[]; user?: { broadcastBadges?: RawBadge[] } | null };

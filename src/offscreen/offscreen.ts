@@ -39,6 +39,7 @@ import { pickMimeType } from '../recorder/mime';
 import { qualityProfile } from '../recorder/quality';
 import { HLS_STALL_TIMEOUT_MS, HlsStreamEndTracker } from '../recorder/streamEnd';
 import { buildDownloadFilename } from '../shared/channel';
+import { withTimeout } from '../shared/timeout';
 import type {
   OffscreenIncoming,
   OffscreenStartHlsMessage,
@@ -74,6 +75,11 @@ const animatedImages = new AnimatedImageCache({
 });
 const remuxClient = createRemuxClient();
 const ANIMATION_FRAME_MS = 30;
+const START_STEP_TIMEOUT_MS = 20_000;
+
+function assertStarting(session: Session): void {
+  if (session !== current || session.sourceEnded) throw new Error('Запуск записи отменён');
+}
 
 function lookupImage(src: string): OverlayImage | null {
   // 7TV animated emotes/paints/badges are decoded frame-by-frame from GIF;
@@ -732,8 +738,11 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     session.irc = irc;
     irc.connect();
 
+    assertStarting(session);
     const { ctx: audioCtx, source: mediaSource } = getMediaAudio();
-    await audioCtx.resume().catch(() => {});
+    await withTimeout(audioCtx.resume().catch(() => {}), 3000, 'AudioContext resume timeout').catch(
+      () => {},
+    );
     const dest = audioCtx.createMediaStreamDestination();
     session.audioDest = dest;
     mediaSource.connect(dest);
@@ -741,6 +750,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     const { default: Hls } = await import('hls.js');
     const hls = new Hls({ enableWorker: false, lowLatencyMode: false, liveSyncDuration: 6 });
     session.hls = hls;
+    assertStarting(session);
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -783,6 +793,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
       hls.loadSource(source.playlistUrl);
       hls.attachMedia(videoEl);
     });
+    assertStarting(session);
 
     const bestLevel = selectHlsLevelIndex(hls.levels, profile.maxHeight);
     if (bestLevel >= 0) {
@@ -794,6 +805,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
       throw new Error(`Не удалось запустить воспроизведение HLS: ${errorText(err)}`);
     });
     await waitForVideoDimensions(videoEl, undefined, 20000);
+    assertStarting(session);
 
     const target = targetCanvasSize(videoEl.videoWidth, videoEl.videoHeight, session.maxHeight);
     canvasEl.width = target.width;
@@ -837,6 +849,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
         });
     };
 
+    assertStarting(session);
     recorder.start(TIMESLICE_MS);
     const recordingNow = Date.now();
     session.streamEnd = new HlsStreamEndTracker(recordingNow);

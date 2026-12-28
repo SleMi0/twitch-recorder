@@ -1,4 +1,5 @@
 import type { ChatBadge, NickPaint, PaintLayer, PaintShadow, PaintStop } from '../shared/types';
+import { fetchWithTimeout } from '../shared/fetchTimeout';
 
 const TWITCH_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
 
@@ -270,7 +271,7 @@ export class SevenTvCosmeticsService {
   }
 
   private async resolveTwitchId(login: string): Promise<string | null> {
-    const res = await this.fetchFn('https://gql.twitch.tv/gql', {
+    const res = await fetchWithTimeout(this.fetchFn, 'https://gql.twitch.tv/gql', {
       method: 'POST',
       headers: {
         'Client-ID': TWITCH_CLIENT_ID,
@@ -287,7 +288,8 @@ export class SevenTvCosmeticsService {
   }
 
   private async fetchStyle(twitchUserId: string): Promise<CosmeticStyle | null> {
-    const userRes = await this.fetchFn(
+    const userRes = await fetchWithTimeout(
+      this.fetchFn,
       `https://7tv.io/v3/users/twitch/${encodeURIComponent(twitchUserId)}`,
     );
     if (!userRes.ok) return null;
@@ -298,7 +300,7 @@ export class SevenTvCosmeticsService {
     const sevenTvUserId = userJson?.user?.id;
     if (!styleIds || !sevenTvUserId || (!styleIds.paint_id && !styleIds.badge_id)) return null;
 
-    const res = await this.fetchFn('https://7tv.io/v4/gql', {
+    const res = await fetchWithTimeout(this.fetchFn, 'https://7tv.io/v4/gql', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: STYLE_QUERY, variables: { id: sevenTvUserId } }),

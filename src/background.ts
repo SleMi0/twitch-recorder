@@ -5,6 +5,7 @@ import {
   type SessionState,
 } from './shared/session';
 import { channelFromUrl, type ChannelLiveness } from './shared/channel';
+import { withTimeout } from './shared/timeout';
 import { checkChannelLive } from './recorder/hlsSource';
 import { isRecordingQuality, type RecordingQuality } from './recorder/quality';
 import { isChatPlacementMode, type ChatPlacementMode } from './overlay/placement';
@@ -35,6 +36,37 @@ interface StoredState {
 }
 
 const OFFSCREEN_JUSTIFICATION = 'Запись вкладки Twitch с чатом';
+const START_TIMEOUT_MS = 35_000;
+const TRIGGER_DOWNLOAD_TIMEOUT_MS = 5000;
+const SAVE_DOWNLOAD_TIMEOUT_MS = 15_000;
+let downloadWatchdog: ReturnType<typeof setTimeout> | null = null;
+
+function clearDownloadWatchdog(): void {
+  if (downloadWatchdog !== null) {
+    clearTimeout(downloadWatchdog);
+    downloadWatchdog = null;
+  }
+}
+
+function armDownloadWatchdog(sessionId: string): void {
+  clearDownloadWatchdog();
+  downloadWatchdog = setTimeout(() => {
+    downloadWatchdog = null;
+    void enqueue(async () => {
+      const stored = await load();
+      if (
+        stored.session.sessionId !== sessionId ||
+        stored.session.status !== 'saving' ||
+        stored.downloadId !== undefined
+      ) {
+        return;
+      }
+      apply(stored, { type: 'SAVE_FAILED', error: 'Скачивание не началось' });
+      await persist(stored);
+      await sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_SAVE_FAILED' }).catch(() => {});
+    });
+  }, SAVE_DOWNLOAD_TIMEOUT_MS);
+}
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -176,17 +208,21 @@ async function handleStart(req: Extract<BackgroundRequest, { type: 'START' }>): 
   try {
     await ensureOffscreen();
     void chrome.tabs.sendMessage(req.tabId, { type: 'CHAT_START', sessionId }).catch(() => {});
-    const res = await sendToOffscreen({
-      target: 'offscreen',
-      type: 'OFFSCREEN_START',
-      sessionId,
-      streamId: req.streamId,
-      tabId: req.tabId,
-      channel: req.channel,
-      startedAt: next.startedAt,
-      quality: req.quality,
-      ...(req.chatPlacement ? { chatPlacement: req.chatPlacement } : {}),
-    });
+    const res = await withTimeout(
+      sendToOffscreen({
+        target: 'offscreen',
+        type: 'OFFSCREEN_START',
+        sessionId,
+        streamId: req.streamId,
+        tabId: req.tabId,
+        channel: req.channel,
+        startedAt: next.startedAt,
+        quality: req.quality,
+        ...(req.chatPlacement ? { chatPlacement: req.chatPlacement } : {}),
+      }),
+      START_TIMEOUT_MS,
+      'Превышено время запуска записи',
+    );
     if (res?.ok) {
       apply(stored, { type: 'REC_STARTED' });
       await persist(stored);
@@ -196,11 +232,15 @@ async function handleStart(req: Extract<BackgroundRequest, { type: 'START' }>): 
     const error = res?.error ?? 'Не удалось запустить запись';
     apply(stored, { type: 'START_FAILED', error });
     await persist(stored);
+    sendChatStop(req.tabId);
+    void sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_STOP' }).catch(() => {});
     return { ok: false, error };
   } catch (err) {
     const error = errorText(err);
     apply(stored, { type: 'START_FAILED', error });
     await persist(stored);
+    sendChatStop(req.tabId);
+    void sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_STOP' }).catch(() => {});
     return { ok: false, error };
   }
 }
@@ -254,16 +294,20 @@ async function startHlsRecording(
   try {
     await ensureOffscreen();
     const oauthToken = await readTwitchAuthToken();
-    const res = await sendToOffscreen({
-      target: 'offscreen',
-      type: 'OFFSCREEN_START_HLS',
-      sessionId,
-      channel,
-      startedAt: next.startedAt,
-      quality,
-      ...(chatPlacement ? { chatPlacement } : {}),
-      ...(oauthToken ? { oauthToken } : {}),
-    });
+    const res = await withTimeout(
+      sendToOffscreen({
+        target: 'offscreen',
+        type: 'OFFSCREEN_START_HLS',
+        sessionId,
+        channel,
+        startedAt: next.startedAt,
+        quality,
+        ...(chatPlacement ? { chatPlacement } : {}),
+        ...(oauthToken ? { oauthToken } : {}),
+      }),
+      START_TIMEOUT_MS,
+      'Превышено время запуска записи',
+    );
     if (res?.ok) {
       apply(stored, { type: 'REC_STARTED' });
       await persist(stored);
@@ -273,11 +317,13 @@ async function startHlsRecording(
     const error = res?.error ?? 'Не удалось запустить запись без вкладки';
     apply(stored, { type: 'START_FAILED', error });
     await persist(stored);
+    void sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_STOP' }).catch(() => {});
     return { ok: false, error };
   } catch (err) {
     const error = errorText(err);
     apply(stored, { type: 'START_FAILED', error });
     await persist(stored);
+    void sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_STOP' }).catch(() => {});
     return { ok: false, error };
   }
 }
@@ -399,6 +445,7 @@ async function handleRetrySave(): Promise<OkResponse> {
 async function handleDiscard(): Promise<OkResponse> {
   const stored = await load();
   if (stored.session.status !== 'save_failed') return { ok: false };
+  clearDownloadWatchdog();
   await sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_DISCARD' }).catch(() => {});
   await chrome.offscreen.closeDocument().catch(() => {});
   stored.session = IDLE_SESSION;
@@ -460,8 +507,15 @@ async function handleSaveReady(
   try {
     // The offscreen document triggers the download via an anchor so Chrome
     // keeps the exact filename; onCreated associates the download id.
-    const res = await sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_TRIGGER_DOWNLOAD' });
-    if (res?.ok) return;
+    const res = await withTimeout(
+      sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_TRIGGER_DOWNLOAD' }),
+      TRIGGER_DOWNLOAD_TIMEOUT_MS,
+      'Не удалось начать скачивание',
+    );
+    if (res?.ok) {
+      armDownloadWatchdog(msg.sessionId);
+      return;
+    }
     const error = res?.error ?? 'Не удалось начать скачивание';
     stored.downloadId = undefined;
     apply(stored, { type: 'SAVE_FAILED', error });
@@ -480,6 +534,7 @@ async function handleDownloadCreated(item: chrome.downloads.DownloadItem): Promi
   const stored = await load();
   if (stored.session.status !== 'saving' || !stored.session.blobUrl) return;
   if (item.url !== stored.session.blobUrl) return;
+  clearDownloadWatchdog();
   stored.downloadId = item.id;
   await persist(stored);
 }
@@ -523,6 +578,7 @@ async function handleRecError(sessionId: string, message: string): Promise<void>
       // nothing to finalize or retry: return to a startable idle state.
       const tabId = stored.session.tabId;
       const channel = stored.session.channel;
+      clearDownloadWatchdog();
       apply(stored, { type: 'ERROR', error: message });
       await persist(stored);
       sendChatStop(tabId);
@@ -564,12 +620,14 @@ async function handleDownloadChanged(
     return;
   }
   if (state === 'complete') {
+    clearDownloadWatchdog();
     await sendToOffscreen({ target: 'offscreen', type: 'OFFSCREEN_SAVE_DONE' }).catch(() => {});
     apply(stored, { type: 'SAVE_DONE' });
     stored.downloadId = undefined;
     await persist(stored);
     await chrome.offscreen.closeDocument().catch(() => {});
   } else if (state === 'interrupted') {
+    clearDownloadWatchdog();
     const error = delta.error?.current ?? 'Загрузка прервана';
     apply(stored, { type: 'SAVE_FAILED', error });
     stored.downloadId = undefined;
