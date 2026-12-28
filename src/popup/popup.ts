@@ -101,8 +101,10 @@ async function applyAutoRecord(enabled: boolean, rawChannel: string): Promise<bo
 function scheduleAutoRecord(enabled: boolean, rawChannel: string): void {
   autoQueue = autoQueue
     .then(async () => {
-      await applyAutoRecord(enabled, rawChannel);
-      if (autoChannelEl) autoChannelEl.value = autoRecord.channel;
+      const ok = await applyAutoRecord(enabled, rawChannel);
+      if (autoChannelEl && (document.activeElement !== autoChannelEl || !ok)) {
+        autoChannelEl.value = autoRecord.channel;
+      }
       renderAutoRecord();
     })
     .catch(() => {});
@@ -113,7 +115,8 @@ function wireAutoRecord(): void {
     scheduleAutoRecord(autoEnabledEl.checked, autoChannelEl?.value ?? '');
   });
   autoChannelEl?.addEventListener('change', () => {
-    scheduleAutoRecord(autoRecord.enabled, autoChannelEl.value);
+    const desiredEnabled = autoEnabledEl?.checked ?? autoRecord.enabled;
+    scheduleAutoRecord(desiredEnabled, autoChannelEl.value);
   });
   autoChannelEl?.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') autoChannelEl.blur();

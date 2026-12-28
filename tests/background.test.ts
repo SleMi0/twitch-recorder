@@ -25,6 +25,7 @@ interface Harness {
   setLocal: (obj: Record<string, any>) => void;
   alarms: () => Map<string, any>;
   sessionStorage: () => Record<string, any>;
+  setEmitDownloadCreated: (value: boolean) => void;
 }
 
 const waitFor = async (pred: () => boolean | Promise<boolean>, timeout = 2000): Promise<void> => {
@@ -59,6 +60,7 @@ async function createHarness(): Promise<Harness> {
   let closedCount = 0;
   let nextDownloadId = 1;
   let downloadFailure: Error | null = null;
+  let emitDownloadCreated = true;
   let offscreenResponder: (msg: any) => any = () => ({ ok: true });
 
   const fakeChrome = {
@@ -128,7 +130,9 @@ async function createHarness(): Promise<Harness> {
                 conflictAction: 'uniquify',
                 saveAs: false,
               });
-              for (const cb of [...createdListeners]) cb(item);
+              if (emitDownloadCreated) {
+                for (const cb of [...createdListeners]) cb(item);
+              }
             }
             return response;
           }
@@ -250,6 +254,9 @@ async function createHarness(): Promise<Harness> {
     },
     alarms: () => alarms,
     sessionStorage: () => storage,
+    setEmitDownloadCreated: (value) => {
+      emitDownloadCreated = value;
+    },
   };
   return h;
 }
@@ -453,6 +460,48 @@ describe('background orchestration', () => {
     expect(await h.startRecording()).toEqual({ ok: false, error: 'boom' });
     expect(await h.state()).toMatchObject({ status: 'idle', error: 'boom' });
     await waitFor(() => h.sentToTabs.some((x) => x.message.type === 'CHAT_STOP'));
+  });
+
+  it('fails the save when the anchor download never starts', async () => {
+    const h = await createHarness();
+    expect(await h.startRecording()).toEqual({ ok: true });
+    const { sessionId } = await h.state();
+    await h.sendPopup({ type: 'STOP' });
+    await waitFor(async () => (await h.state()).status === 'stopping');
+    h.setEmitDownloadCreated(false);
+    let watchdog: (() => void) | null = null;
+    const realSetTimeout = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: (...args: any[]) => void,
+      ms?: number,
+      ...args: any[]
+    ) => {
+      if (ms === 15_000) {
+        watchdog = () => fn(...args);
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return realSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
+    try {
+      await h.sendRuntime({
+        target: 'background',
+        type: 'REC_SAVE_READY',
+        sessionId,
+        blobUrl: 'blob:never-created',
+        filename: 'caedrel-test.webm',
+        size: 10,
+      });
+      await waitFor(() => watchdog !== null);
+      expect((await h.state()).status).toBe('saving');
+      watchdog!();
+      await waitFor(async () => (await h.state()).status === 'save_failed');
+      expect(await h.state()).toMatchObject({
+        status: 'save_failed',
+        error: 'Скачивание не началось',
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('rejects START_HLS with an invalid channel or while busy', async () => {
@@ -690,6 +739,54 @@ describe('auto-record orchestration', () => {
     h.emitStartup();
     await waitFor(async () => (await h.state()).status === 'recording');
     expect(hlsStarts(h)).toHaveLength(1);
+  });
+
+  it('restarts auto-record after a transient HLS error once the cooldown passes', async () => {
+    const h = await createHarness();
+    h.setChannelLive('live');
+    await h.sendPopup({ type: 'SET_AUTO_RECORD', enabled: true, channel: 'shroud' });
+    await waitFor(async () => (await h.state()).status === 'recording');
+    const first = await h.state();
+    await h.sendRuntime({
+      target: 'background',
+      type: 'REC_TRACK_ENDED',
+      sessionId: first.sessionId,
+      reason: 'error',
+    });
+    await waitFor(async () => (await h.state()).status === 'stopping');
+    await h.sendRuntime({
+      target: 'background',
+      type: 'REC_SAVE_READY',
+      sessionId: first.sessionId,
+      blobUrl: 'blob:error-1',
+      filename: 'shroud-error.webm',
+      size: 10,
+    });
+    await waitFor(() => h.downloads.length === 1);
+    h.emitDownloadChanged({ id: 1, state: { current: 'complete' } });
+    await waitFor(async () => (await h.state()).status === 'saved');
+    expect(h.sessionStorage().autoRecordRuntime).toMatchObject({ recordedLive: false });
+    expect(h.sessionStorage().autoRecordRuntime.retryAfter).toBeGreaterThan(Date.now());
+
+    let before = h.gqlCalls();
+    h.emitAlarm('auto-record-check');
+    await waitFor(() => h.gqlCalls() > before);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(
+      h.offscreenMessages.filter((m) => m.type === 'OFFSCREEN_START_HLS'),
+    ).toHaveLength(1);
+
+    const realNow = Date.now.bind(Date);
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 61_000);
+    try {
+      h.emitAlarm('auto-record-check');
+      await waitFor(async () => (await h.state()).status === 'recording');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(
+      h.offscreenMessages.filter((m) => m.type === 'OFFSCREEN_START_HLS'),
+    ).toHaveLength(2);
   });
 
   it('keeps recordedLive and starts no duplicate when liveness is unknown', async () => {

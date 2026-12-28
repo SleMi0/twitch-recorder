@@ -226,14 +226,28 @@ export class SevenTvCosmeticsService {
   constructor(
     private readonly fetchFn: typeof fetch = fetch,
     private readonly maxConcurrent = 4,
+    private readonly maxCacheEntries = 1000,
+    private readonly maxQueue = 200,
   ) {}
+
+  private trimCache<K, V>(map: Map<K, V>): void {
+    while (map.size > this.maxCacheEntries) {
+      const oldest = map.keys().next().value as K | undefined;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
 
   lookup(twitchUserId: string): Promise<CosmeticStyle | null> {
     if (!twitchUserId) return Promise.resolve(null);
     const hit = this.styleCache.get(twitchUserId);
     if (hit) return hit;
-    const promise = this.withSlot(() => this.fetchStyle(twitchUserId)).catch(() => null);
+    const promise = this.withSlot(() => this.fetchStyle(twitchUserId)).catch(() => {
+      this.styleCache.delete(twitchUserId);
+      return null;
+    });
     this.styleCache.set(twitchUserId, promise);
+    this.trimCache(this.styleCache);
     return promise;
   }
 
@@ -247,11 +261,19 @@ export class SevenTvCosmeticsService {
       if (!twitchUserId) return null;
       const existing = this.styleCache.get(twitchUserId);
       if (existing) return existing;
-      const stylePromise = this.fetchStyle(twitchUserId).catch(() => null);
+      const stylePromise = this.fetchStyle(twitchUserId).catch(() => {
+        this.styleCache.delete(twitchUserId);
+        return null;
+      });
       this.styleCache.set(twitchUserId, stylePromise);
+      this.trimCache(this.styleCache);
       return stylePromise;
-    }).catch(() => null);
+    }).catch(() => {
+      this.loginCache.delete(key);
+      return null;
+    });
     this.loginCache.set(key, promise);
+    this.trimCache(this.loginCache);
     return promise;
   }
 
@@ -266,7 +288,8 @@ export class SevenTvCosmeticsService {
         });
       };
       if (this.active < this.maxConcurrent) run();
-      else this.queue.push(run);
+      else if (this.queue.length < this.maxQueue) this.queue.push(run);
+      else reject(new Error('7TV cosmetics queue is full'));
     });
   }
 
@@ -282,7 +305,7 @@ export class SevenTvCosmeticsService {
         variables: { login },
       }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) throw new Error(`Twitch GQL HTTP ${res.status}`);
     const json = (await res.json()) as { data?: { user?: { id?: string } | null } };
     return json?.data?.user?.id ?? null;
   }
@@ -292,7 +315,8 @@ export class SevenTvCosmeticsService {
       this.fetchFn,
       `https://7tv.io/v3/users/twitch/${encodeURIComponent(twitchUserId)}`,
     );
-    if (!userRes.ok) return null;
+    if (userRes.status === 404) return null;
+    if (!userRes.ok) throw new Error(`7TV HTTP ${userRes.status}`);
     const userJson = (await userRes.json()) as {
       user?: { id?: string; style?: { paint_id?: string | null; badge_id?: string | null } };
     };
@@ -305,7 +329,8 @@ export class SevenTvCosmeticsService {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: STYLE_QUERY, variables: { id: sevenTvUserId } }),
     });
-    if (!res.ok) return null;
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`7TV GQL HTTP ${res.status}`);
     const json = (await res.json()) as {
       data?: { users?: { user?: { style?: unknown } | null } | null };
     };

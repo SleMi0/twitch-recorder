@@ -227,4 +227,34 @@ describe('SevenTvCosmeticsService', () => {
     await Promise.all([service.lookup('a'), service.lookup('b'), service.lookup('c')]);
     expect(maxActive).toBe(1);
   });
+
+  it('retries transient failures instead of caching them forever', async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('/v3/users/twitch/7')) {
+        calls++;
+        if (calls === 1) throw new Error('offline');
+        return new Response(JSON.stringify({ user: { id: 'u7', style: {} } }), { status: 200 });
+      }
+      return new Response('no', { status: 404 });
+    });
+    const service = new SevenTvCosmeticsService(fetchMock as unknown as typeof fetch, 2, 10);
+    expect(await service.lookup('7')).toBeNull();
+    expect(await service.lookup('7')).toBeNull();
+    expect(calls).toBe(2);
+  });
+
+  it('bounds the style cache with LRU-style eviction', async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      const m = /\/v3\/users\/twitch\/([^/]+)$/.exec(url);
+      if (m) calls.push(m[1]);
+      return new Response(JSON.stringify({ user: { id: 'u', style: {} } }), { status: 200 });
+    });
+    const service = new SevenTvCosmeticsService(fetchMock as unknown as typeof fetch, 2, 1);
+    await service.lookup('1');
+    await service.lookup('2');
+    await service.lookup('1');
+    expect(calls).toEqual(['1', '2', '1']);
+  });
 });
