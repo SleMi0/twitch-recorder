@@ -160,14 +160,26 @@ export interface IrcSocketLike {
   onopen: ((ev: unknown) => void) | null;
   onmessage: ((ev: { data: unknown }) => void) | null;
   onerror: ((ev: unknown) => void) | null;
+  onclose?: ((ev: unknown) => void) | null;
   send(data: string): void;
   close(): void;
+}
+
+export interface IrcReconnectOptions {
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  random?: () => number;
 }
 
 /** Anonymous read-only Twitch chat over IRC WebSocket (used in tabless HLS mode). */
 export class IrcChatClient {
   private socket: IrcSocketLike | null = null;
   private closed = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private readonly baseDelayMs: number;
+  private readonly maxDelayMs: number;
+  private readonly random: () => number;
 
   constructor(
     private readonly channel: string,
@@ -175,12 +187,26 @@ export class IrcChatClient {
     private readonly socketFactory: (url: string) => IrcSocketLike = (url) => new WebSocket(url) as unknown as IrcSocketLike,
     private readonly resolveEmote?: EmoteResolver,
     private readonly resolveBadge?: BadgeResolver,
-  ) {}
+    options: IrcReconnectOptions = {},
+  ) {
+    this.baseDelayMs = options.baseDelayMs ?? 1000;
+    this.maxDelayMs = options.maxDelayMs ?? 30_000;
+    this.random = options.random ?? Math.random;
+  }
 
   connect(): void {
+    if (this.socket || this.reconnectTimer !== null) return;
+    this.closed = false;
+    this.open();
+  }
+
+  private open(): void {
+    if (this.closed) return;
     const socket = this.socketFactory('wss://irc-ws.chat.twitch.tv:443');
     this.socket = socket;
     socket.onopen = () => {
+      if (this.closed || this.socket !== socket) return;
+      this.reconnectAttempt = 0;
       const nick = `justinfan${10000 + Math.floor(Math.random() * 80000)}`;
       socket.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
       socket.send('PASS SCHMOOPIIE');
@@ -188,9 +214,13 @@ export class IrcChatClient {
       socket.send(`JOIN #${this.channel}`);
     };
     socket.onmessage = (event) => {
-      if (this.closed) return;
+      if (this.closed || this.socket !== socket) return;
       for (const line of String(event.data).split(/\r?\n/)) {
         if (!line) continue;
+        if (/^(?::tmi\.twitch\.tv\s+)?RECONNECT\b/i.test(line)) {
+          this.handleDisconnect(socket);
+          return;
+        }
         const ev = parseIrcLine(line, Date.now(), () => crypto.randomUUID(), this.resolveEmote, this.resolveBadge);
         if (ev.type === 'ping') {
           try {
@@ -203,16 +233,54 @@ export class IrcChatClient {
         }
       }
     };
-    socket.onerror = () => {};
+    socket.onerror = () => {
+      if (this.socket === socket) this.handleDisconnect(socket);
+    };
+    socket.onclose = () => {
+      if (this.socket === socket) this.handleDisconnect(socket);
+    };
+  }
+
+  private handleDisconnect(socket: IrcSocketLike): void {
+    if (this.closed || this.socket !== socket) return;
+    this.socket = null;
+    try {
+      socket.close();
+    } catch {
+      // ignore
+    }
+    this.scheduleReconnect();
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closed || this.reconnectTimer !== null) return;
+    const exponential = Math.min(
+      this.maxDelayMs,
+      this.baseDelayMs * 2 ** Math.min(this.reconnectAttempt, 10),
+    );
+    const delay = Math.round(exponential * (0.75 + 0.5 * this.random()));
+    this.reconnectAttempt++;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.closed) this.open();
+    }, delay);
   }
 
   close(): void {
     this.closed = true;
-    try {
-      this.socket?.close();
-    } catch {
-      // ignore
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
     }
+    this.reconnectAttempt = 0;
+    const socket = this.socket;
     this.socket = null;
+    if (socket) {
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+    }
   }
 }

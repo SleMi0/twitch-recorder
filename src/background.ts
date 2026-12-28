@@ -103,6 +103,16 @@ async function loadSavedRecordingOptions(): Promise<{
   };
 }
 
+async function markAutoRecordError(channel: string | undefined): Promise<void> {
+  if (!channel) return;
+  const config = await loadAutoRecordConfig();
+  if (!config.enabled || config.channel !== channel.trim().toLowerCase()) return;
+  await saveAutoRecordRuntime({
+    recordedLive: false,
+    retryAfter: Date.now() + AUTO_RECORD_RETRY_MS,
+  });
+}
+
 async function markAutoRecordRecording(channel: string): Promise<void> {
   const config = await loadAutoRecordConfig();
   if (!config.enabled || config.channel !== channel.trim().toLowerCase()) return;
@@ -420,13 +430,18 @@ async function handleRequest(req: BackgroundRequest): Promise<unknown> {
   }
 }
 
-async function handleTrackEnded(sessionId: string): Promise<void> {
+async function handleTrackEnded(
+  sessionId: string,
+  reason?: 'ended' | 'error',
+): Promise<void> {
   const stored = await load();
   if (stored.session.sessionId !== sessionId) return;
   const prevStatus = stored.session.status;
+  const channel = stored.session.channel;
   apply(stored, { type: 'TRACK_ENDED' });
   await persist(stored);
   if (prevStatus === 'recording') sendChatStop(stored.session.tabId);
+  if (reason === 'error') await markAutoRecordError(channel);
 }
 
 async function handleSaveReady(
@@ -507,9 +522,11 @@ async function handleRecError(sessionId: string, message: string): Promise<void>
       // Offscreen already discarded its capture/file on REC_ERROR, so there is
       // nothing to finalize or retry: return to a startable idle state.
       const tabId = stored.session.tabId;
+      const channel = stored.session.channel;
       apply(stored, { type: 'ERROR', error: message });
       await persist(stored);
       sendChatStop(tabId);
+      await markAutoRecordError(channel);
       break;
     }
     default:
@@ -520,7 +537,7 @@ async function handleRecError(sessionId: string, message: string): Promise<void>
 async function handleNotification(msg: OffscreenNotification): Promise<void> {
   switch (msg.type) {
     case 'REC_TRACK_ENDED':
-      await handleTrackEnded(msg.sessionId);
+      await handleTrackEnded(msg.sessionId, msg.reason);
       break;
     case 'REC_SAVE_READY':
       await handleSaveReady(msg);

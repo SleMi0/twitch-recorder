@@ -129,6 +129,8 @@ export interface RecTrackEndedMessage {
   target: 'background';
   type: 'REC_TRACK_ENDED';
   sessionId: string;
+  /** "error" for fatal HLS error / stall; absent for a normal stream end. */
+  reason?: 'ended' | 'error';
 }
 export interface RecSaveReadyMessage {
   target: 'background';

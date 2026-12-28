@@ -37,7 +37,7 @@ import {
 } from '../recorder/constants';
 import { pickMimeType } from '../recorder/mime';
 import { qualityProfile } from '../recorder/quality';
-import { HlsStreamEndTracker } from '../recorder/streamEnd';
+import { HLS_STALL_TIMEOUT_MS, HlsStreamEndTracker } from '../recorder/streamEnd';
 import { buildDownloadFilename } from '../shared/channel';
 import type {
   OffscreenIncoming,
@@ -141,6 +141,8 @@ interface Session {
   blobUrl: string | null;
   sourceEnded: boolean;
   streamEnd: HlsStreamEndTracker | null;
+  lastVideoTime: number;
+  lastVideoAdvanceAt: number;
 }
 
 let current: Session | null = null;
@@ -265,11 +267,11 @@ function analyzeOverlayPlacement(session: Session, now: number): void {
   }
 }
 
-function endHlsStream(session: Session): void {
+function endHlsStream(session: Session, reason: 'ended' | 'error' = 'ended'): void {
   if (session !== current || session.phase !== 'recording') return;
   // ENDLIST / stalled live playlist / fatal HLS error while recording:
   // stop and save what was recorded instead of discarding the file.
-  void finalizeSession(session, true);
+  void finalizeSession(session, true, reason);
 }
 
 function applyCosmeticStyle(
@@ -280,13 +282,16 @@ function applyCosmeticStyle(
   if (!style) return;
   if (style.badge) message.badges = [style.badge, ...(message.badges ?? [])];
   if (style.paint) message.paint = style.paint;
-  if (current === session && session.phase === 'recording') {
+  if (
+    current === session &&
+    (session.phase === 'recording' || session.phase === 'starting')
+  ) {
     session.layoutCache.invalidate();
   }
 }
 
 function resolveSevenTvCosmetics(session: Session, message: ChatMessage): void {
-  if (session.phase !== 'recording') return;
+  if (session.phase !== 'recording' && session.phase !== 'starting') return;
   if (message.userId) {
     void cosmeticsService
       .lookup(message.userId)
@@ -319,13 +324,19 @@ function drawTick(session: Session): void {
   try {
     if (!session.cfg) return;
     const now = Date.now();
-    if (
-      session.mode === 'hls' &&
-      session.phase === 'recording' &&
-      session.streamEnd?.isStalled(now)
-    ) {
-      endHlsStream(session);
-      return;
+    if (session.mode === 'hls' && session.phase === 'recording') {
+      if (videoEl.currentTime > session.lastVideoTime + 0.01) {
+        session.lastVideoTime = videoEl.currentTime;
+        session.lastVideoAdvanceAt = now;
+      }
+      if (now - session.lastVideoAdvanceAt >= HLS_STALL_TIMEOUT_MS) {
+        endHlsStream(session, 'error');
+        return;
+      }
+      if (session.streamEnd?.isStalled(now)) {
+        endHlsStream(session, session.streamEnd.playlistEnded ? 'ended' : 'error');
+        return;
+      }
     }
     // Canvas resolution is fixed for the whole recording so the chat overlay
     // keeps exactly the same size even if the source video changes size.
@@ -490,6 +501,8 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     blobUrl: null,
     sourceEnded: false,
     streamEnd: null,
+    lastVideoTime: 0,
+    lastVideoAdvanceAt: Date.now(),
   };
   current = session;
 
@@ -628,7 +641,9 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     pendingFile: null,
     blobUrl: null,
     sourceEnded: false,
-    streamEnd: new HlsStreamEndTracker(Date.now()),
+    streamEnd: null,
+    lastVideoTime: 0,
+    lastVideoAdvanceAt: Date.now(),
   };
   current = session;
 
@@ -638,6 +653,30 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
       fetch7tvEmotes(msg.channel).catch(() => new Map<string, string>()),
       fetchTwitchBadges(msg.channel).catch(() => new Map()),
     ]);
+
+    // Connect IRC before HLS playback/recording starts so early chat messages
+    // are queued by their server send time instead of being lost during setup.
+    const irc = new IrcChatClient(
+      source.login,
+      (message) => {
+        if (
+          current === session &&
+          (session.phase === 'recording' || session.phase === 'starting')
+        ) {
+          const sentAt =
+            typeof message.sentAt === 'number' && Number.isFinite(message.sentAt)
+              ? message.sentAt
+              : Date.now();
+          session.pendingChat?.enqueue(message, sentAt);
+          resolveSevenTvCosmetics(session, message);
+        }
+      },
+      undefined,
+      (name) => sevenTvEmotes.get(name) ?? null,
+      (setId, version) => resolveBadge(twitchBadges, setId, version),
+    );
+    session.irc = irc;
+    irc.connect();
 
     const { ctx: audioCtx, source: mediaSource } = getMediaAudio();
     await audioCtx.resume().catch(() => {});
@@ -674,18 +713,18 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
             Date.now(),
           )
         ) {
-          endHlsStream(session);
+          endHlsStream(session, session.streamEnd.playlistEnded ? 'ended' : 'error');
         }
       });
       hls.on(Hls.Events.MEDIA_ENDED, () => {
         // #EXT-X-ENDLIST reached and the buffered tail finished playing.
-        endHlsStream(session);
+        endHlsStream(session, 'ended');
       });
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
         const text = `HLS: ${data.type}${data.details ? ` (${data.details})` : ''}`;
         if (!settled) fail(new Error(text));
-        else endHlsStream(session);
+        else endHlsStream(session, 'error');
       });
       hls.loadSource(source.playlistUrl);
       hls.attachMedia(videoEl);
@@ -745,28 +784,11 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     };
 
     recorder.start(TIMESLICE_MS);
+    const recordingNow = Date.now();
+    session.streamEnd = new HlsStreamEndTracker(recordingNow);
+    session.lastVideoTime = videoEl.currentTime;
+    session.lastVideoAdvanceAt = recordingNow;
     session.phase = 'recording';
-
-    const irc = new IrcChatClient(
-      source.login,
-      (message) => {
-        if (current === session && session.phase === 'recording') {
-          // IRC is near real-time while HLS playback is delayed: hold the
-          // message until the recorded video timeline reaches its live moment.
-          const sentAt =
-            typeof message.sentAt === 'number' && Number.isFinite(message.sentAt)
-              ? message.sentAt
-              : Date.now();
-          session.pendingChat?.enqueue(message, sentAt);
-          resolveSevenTvCosmetics(session, message);
-        }
-      },
-      undefined,
-      (name) => sevenTvEmotes.get(name) ?? null,
-      (setId, version) => resolveBadge(twitchBadges, setId, version),
-    );
-    session.irc = irc;
-    irc.connect();
 
     drawTick(session);
     session.drawTimer = setInterval(() => drawTick(session), 1000 / session.fps);
@@ -799,7 +821,11 @@ async function failSession(session: Session, message: string): Promise<void> {
     .catch(() => {});
 }
 
-async function finalizeSession(session: Session, notifyTrackEnded: boolean): Promise<void> {
+async function finalizeSession(
+  session: Session,
+  notifyTrackEnded: boolean,
+  reason: 'ended' | 'error' = 'ended',
+): Promise<void> {
   if (session !== current) return;
   if (session.phase === 'starting') {
     // Capture setup is still running; the start path notices sourceEnded and aborts.
@@ -829,6 +855,7 @@ async function finalizeSession(session: Session, notifyTrackEnded: boolean): Pro
         target: 'background',
         type: 'REC_TRACK_ENDED',
         sessionId: session.sessionId,
+        ...(reason === 'error' ? { reason } : {}),
       })
       .catch(() => {});
   }

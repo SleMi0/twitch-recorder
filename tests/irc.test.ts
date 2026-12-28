@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildPartsFromEmotes, IrcChatClient, parseIrcLine, unescapeIrcTag } from '../src/chat/irc';
 
 describe('IRC chat parser', () => {
@@ -203,5 +203,62 @@ describe('IrcChatClient', () => {
     client.close();
     socket.onmessage({ data: ':bob!bob@bob.tmi.twitch.tv PRIVMSG #shroud :after close\r\n' });
     expect(messages).toHaveLength(1);
+  });
+
+  it('reconnects after close, error and Twitch RECONNECT commands', () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: any[] = [];
+      const sent: string[] = [];
+      const messages: any[] = [];
+      const client = new IrcChatClient(
+        'shroud',
+        (m) => messages.push(m),
+        () => {
+          const socket = {
+            onopen: null as any,
+            onmessage: null as any,
+            onerror: null as any,
+            onclose: null as any,
+            send: (d: string) => sent.push(d),
+            close: () => {},
+          };
+          sockets.push(socket);
+          return socket;
+        },
+        undefined,
+        undefined,
+        { baseDelayMs: 100, maxDelayMs: 400, random: () => 0.5 },
+      );
+      client.connect();
+      expect(sockets).toHaveLength(1);
+      sockets[0].onopen();
+      sockets[0].onclose();
+      expect(sockets).toHaveLength(1);
+      vi.advanceTimersByTime(99);
+      expect(sockets).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(sockets).toHaveLength(2);
+      sockets[1].onopen();
+      expect(sent.filter((s) => s === 'JOIN #shroud')).toHaveLength(2);
+
+      // Twitch RECONNECT command schedules a fresh connection.
+      sockets[1].onmessage({ data: ':tmi.twitch.tv RECONNECT\r\n' });
+      vi.advanceTimersByTime(100);
+      expect(sockets).toHaveLength(3);
+      sockets[2].onerror(new Error('network'));
+      vi.advanceTimersByTime(200);
+      expect(sockets).toHaveLength(4);
+      sockets[3].onopen();
+      sockets[3].onmessage({ data: ':bob!bob@bob.tmi.twitch.tv PRIVMSG #shroud :after reconnect\r\n' });
+      expect(messages).toHaveLength(1);
+
+      client.close();
+      const before = sockets.length;
+      vi.advanceTimersByTime(10_000);
+      expect(sockets).toHaveLength(before);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
