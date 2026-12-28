@@ -65,6 +65,9 @@ describe('updateMotionMap', () => {
     const map2 = updateMotionMap(b, b, map1, 0.85);
     expect(map2[9 * 10 + 4]).toBeCloseTo(170);
     expect(map2[0]).toBe(0);
+    // Decay is time-based: twice the interval decays by 0.85^2.
+    const map3 = updateMotionMap(b, b, map2, 0.85, 1000);
+    expect(map3[9 * 10 + 4]).toBeCloseTo(144.5);
   });
 });
 
@@ -183,6 +186,23 @@ describe('computeCornerAnalysis', () => {
       'top-left': false,
     });
   });
+
+  it('matches corner regions to the rendered panel margins', () => {
+    const f = frame(40, 30, 50);
+    const motion = new Float32Array(40 * 30);
+    // Motion only in the 2-pixel strip at the very bottom edge; the rendered
+    // bottom panel is shifted up by marginBottom (0.1 here), so this strip is
+    // outside the panel and must not count as a webcam.
+    for (let y = 28; y < 30; y++) {
+      for (let x = 0; x < 40; x++) motion[y * 40 + x] = 20;
+    }
+    const withoutMargin = computeCornerAnalysis(f, motion, 0.5, 0.4);
+    expect(withoutMargin.webcam['bottom-left']).toBe(true);
+    expect(withoutMargin.webcam['bottom-right']).toBe(true);
+    const withMargin = computeCornerAnalysis(f, motion, 0.5, 0.4, 4, 0, 0.1);
+    expect(withMargin.webcam['bottom-left']).toBe(false);
+    expect(withMargin.webcam['bottom-right']).toBe(false);
+  });
 });
 
 describe('PlacementPicker', () => {
@@ -295,5 +315,14 @@ describe('PlacementPicker', () => {
     expect(picker.update(allCam, 10_000)).toBe('top-left'); // calm list empty -> lowest score
     expect(picker.update(allCam, 20_000)).toBe('top-left');
     expect(picker.update(allCam, 30_000)).toBe('top-left');
+  });
+
+  it('stays stable on zero-score frames instead of oscillating every dwell period', () => {
+    const picker = new PlacementPicker({ startedAt: 0 });
+    const zeros = analysis({ 'top-left': 0, 'top-right': 0, 'bottom-left': 0, 'bottom-right': 0 });
+    expect(picker.update(zeros, 10_000)).toBe('top-right');
+    for (let t = 20_000; t <= 400_000; t += 10_000) {
+      expect(picker.update(zeros, t)).toBe('top-right');
+    }
   });
 });

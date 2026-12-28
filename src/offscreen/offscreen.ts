@@ -127,8 +127,10 @@ interface Session {
   analysisCtx: CanvasRenderingContext2D | null;
   motionMap: Float32Array | null;
   firstSample: LumaFrame | null;
+  firstSampleAt: number;
   nextSampleAt: number;
   secondSampleAt: number;
+  lastMotionAt: number;
   chatActive: boolean;
   hls: HlsInstance | null;
   irc: IrcChatClient | null;
@@ -226,16 +228,58 @@ function captureLumaFrame(session: Session): LumaFrame | null {
  * regions flagged for ~10-15s. The picker itself only re-evaluates the
  * position every 10s (and moves at most once per 90s / 60s webcam exception).
  */
+function resetAutoPlacement(session: Session, now: number): void {
+  session.placementPicker = new PlacementPicker({ startedAt: now });
+  session.placement = resolveInitialPlacement(session.placementMode).placement;
+  session.motionMap = null;
+  session.firstSample = null;
+  session.firstSampleAt = 0;
+  session.secondSampleAt = 0;
+  session.nextSampleAt = now + 500;
+  session.lastMotionAt = 0;
+}
+
 function analyzeOverlayPlacement(session: Session, now: number): void {
   const cfg = session.cfg;
-  if (!cfg || videoEl.readyState < 2 || videoEl.videoWidth <= 0 || videoEl.videoHeight <= 0) return;
+  if (!cfg || session.phase !== 'recording') return;
+  if (videoEl.readyState < 2 || videoEl.videoWidth <= 0 || videoEl.videoHeight <= 0) {
+    if (session.firstSample || session.secondSampleAt > 0) {
+      session.firstSample = null;
+      session.firstSampleAt = 0;
+      session.secondSampleAt = 0;
+      session.nextSampleAt = now + 500;
+    }
+    return;
+  }
   try {
     if (session.secondSampleAt > 0 && session.firstSample) {
+      const firstAge = now - session.firstSampleAt;
+      if (firstAge < 0 || firstAge > 500) {
+        // The first frame is stale (stall/readyState gap): discard the pair
+        // instead of diffing against a much older frame.
+        session.firstSample = null;
+        session.firstSampleAt = 0;
+        session.secondSampleAt = 0;
+        session.nextSampleAt = now;
+        return;
+      }
       if (now < session.secondSampleAt) return;
       const second = captureLumaFrame(session);
       if (!second) return;
-      session.motionMap = updateMotionMap(session.firstSample, second, session.motionMap);
+      const elapsedMs =
+        session.lastMotionAt > 0
+          ? Math.min(10_000, Math.max(50, now - session.lastMotionAt))
+          : 1000;
+      session.motionMap = updateMotionMap(
+        session.firstSample,
+        second,
+        session.motionMap,
+        0.85,
+        elapsedMs,
+      );
+      session.lastMotionAt = now;
       session.firstSample = null;
+      session.firstSampleAt = 0;
       session.secondSampleAt = 0;
       // Next pair starts ~800ms after this second frame: one pair per ~1s.
       session.nextSampleAt = now + 800;
@@ -245,6 +289,9 @@ function analyzeOverlayPlacement(session: Session, now: number): void {
         session.motionMap,
         panel.width / canvasEl.width,
         panel.height / canvasEl.height,
+        4,
+        cfg.marginRight / canvasEl.width,
+        cfg.marginBottom / canvasEl.height,
       );
       const before = session.placement;
       const next = session.placementPicker.update(analysis, now);
@@ -258,10 +305,12 @@ function analyzeOverlayPlacement(session: Session, now: number): void {
     const first = captureLumaFrame(session);
     if (!first) return;
     session.firstSample = first;
+    session.firstSampleAt = now;
     session.secondSampleAt = now + 200;
   } catch {
     // Placement analysis is best-effort; keep the current corner on failure.
     session.firstSample = null;
+    session.firstSampleAt = 0;
     session.secondSampleAt = 0;
     session.nextSampleAt = now + 1000;
   }
@@ -487,8 +536,10 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     analysisCtx: null,
     motionMap: null,
     firstSample: null,
+    firstSampleAt: 0,
     nextSampleAt: Date.now() + 500,
     secondSampleAt: 0,
+    lastMotionAt: 0,
     chatActive: false,
     hls: null,
     irc: null,
@@ -579,6 +630,7 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     ensureLive();
     recorder.start(TIMESLICE_MS);
     ensureLive();
+    resetAutoPlacement(session, Date.now());
     session.phase = 'recording';
 
     drawTick(session);
@@ -628,8 +680,10 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     analysisCtx: null,
     motionMap: null,
     firstSample: null,
+    firstSampleAt: 0,
     nextSampleAt: Date.now() + 500,
     secondSampleAt: 0,
+    lastMotionAt: 0,
     chatActive: false,
     hls: null,
     irc: null,
@@ -788,6 +842,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     session.streamEnd = new HlsStreamEndTracker(recordingNow);
     session.lastVideoTime = videoEl.currentTime;
     session.lastVideoAdvanceAt = recordingNow;
+    resetAutoPlacement(session, recordingNow);
     session.phase = 'recording';
 
     drawTick(session);

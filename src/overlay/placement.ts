@@ -98,6 +98,7 @@ export function updateMotionMap(
   current: LumaFrame,
   oldMap: Float32Array | null,
   decay = 0.85,
+  elapsedMs = 1000,
 ): Float32Array {
   const length = current.width * current.height;
   const map = new Float32Array(length);
@@ -106,9 +107,10 @@ export function updateMotionMap(
       ? previous.luma
       : null;
   const old = oldMap && oldMap.length === length ? oldMap : null;
+  const effectiveDecay = decay ** (Math.max(0, elapsedMs) / 1000);
   for (let i = 0; i < length; i++) {
     const diff = validPrev ? Math.abs(current.luma[i] - validPrev[i]) : 0;
-    const remembered = old ? old[i] * decay : 0;
+    const remembered = old ? old[i] * effectiveDecay : 0;
     map[i] = diff > remembered ? diff : remembered;
   }
   return map;
@@ -133,12 +135,18 @@ function cornerRegion(
   height: number,
   panelWidthFraction: number,
   panelHeightFraction: number,
+  marginXFraction: number,
+  marginYFraction: number,
 ): CornerRegion {
   const w = Math.max(1, Math.min(width, Math.ceil(width * Math.min(1, Math.max(0, panelWidthFraction)))));
   const h = Math.max(1, Math.min(height, Math.ceil(height * Math.min(1, Math.max(0, panelHeightFraction)))));
+  const marginX = Math.round(width * Math.min(0.5, Math.max(0, marginXFraction)));
+  const marginY = Math.round(height * Math.min(0.5, Math.max(0, marginYFraction)));
   const right = placement === 'bottom-right' || placement === 'top-right';
   const bottom = isBottomPlacement(placement);
-  return { x0: right ? width - w : 0, y0: bottom ? height - h : 0, width: w, height: h };
+  const x0 = Math.max(0, Math.min(width - w, right ? width - marginX - w : marginX));
+  const y0 = Math.max(0, Math.min(height - h, bottom ? height - marginY - h : marginY));
+  return { x0, y0, width: w, height: h };
 }
 
 /** Minimum average motion for a bottom corner to be treated as a webcam. */
@@ -176,6 +184,8 @@ export function computeCornerAnalysis(
   panelWidthFraction: number,
   panelHeightFraction: number,
   motionWeight = 4,
+  marginXFraction = 0,
+  marginYFraction = 0,
 ): CornerAnalysis {
   const { width, height, luma } = frame;
   const scores: Record<ChatPlacement, number> = {
@@ -199,7 +209,15 @@ export function computeCornerAnalysis(
   const hasMotionMap = motionMap.length === luma.length;
 
   for (const placement of PLACEMENT_ORDER) {
-    const region = cornerRegion(placement, width, height, panelWidthFraction, panelHeightFraction);
+    const region = cornerRegion(
+      placement,
+      width,
+      height,
+      panelWidthFraction,
+      panelHeightFraction,
+      marginXFraction,
+      marginYFraction,
+    );
     const bottom = isBottomPlacement(placement);
     let spatial = 0;
     let motionSum = 0;
@@ -389,7 +407,10 @@ export class PlacementPicker {
       return this.current;
     }
 
-    const betterEnough = challengerScore <= currentScore * (1 - this.switchMargin);
+    const betterEnough =
+      currentScore > 0 &&
+      challengerScore < currentScore - 1e-9 &&
+      challengerScore <= currentScore * (1 - this.switchMargin);
     if (!betterEnough) {
       this.challenger = null;
       this.challengerStreak = 0;
