@@ -3,6 +3,20 @@
 Расширение Chrome (Manifest V3) для записи live-трансляций Twitch с вкладки
 браузера в WebM с вожжённым чатом в правом нижнем углу.
 
+## Скриншоты
+
+**Popup расширения** — запуск записи, фоновая запись без вкладки и автозапись по нику:
+
+<img src="docs/screenshots/popup.png" width="360" alt="Popup Twitch Recorder">
+
+**Плеер записей** — превью таймлайна, плейлист, горячие клавиши:
+
+![Плеер записей](docs/screenshots/player.png)
+
+**Оверлей чата в записи** — цвета ников, бейджи, эмодзи Twitch и 7TV:
+
+<img src="docs/screenshots/chat-overlay.png" width="720" alt="Оверлей чата в записи">
+
 ## Требования
 
 - Windows
