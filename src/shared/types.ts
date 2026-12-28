@@ -44,6 +44,8 @@ export interface ChatMessage {
   paint?: NickPaint | null;
   /** Twitch numeric user id (IRC tags in tabless mode). */
   userId?: string;
+  /** Twitch server send time in epoch milliseconds (`tmi-sent-ts` IRC tag). */
+  sentAt?: number;
   /** Twitch login from the chat DOM (tab mode), used to resolve 7TV styles. */
   userLogin?: string;
 }

@@ -143,6 +143,15 @@ describe('IRC chat parser', () => {
     });
   });
 
+  it('extracts the Twitch server send time from tmi-sent-ts', () => {
+    const ev = parseIrcLine(
+      '@tmi-sent-ts=1798137710637;display-name=Bob :bob!bob@bob.tmi.twitch.tv PRIVMSG #shroud :hi',
+      123,
+      () => 'm1',
+    );
+    expect(ev).toMatchObject({ type: 'message', message: { sentAt: 1798137710637 } });
+  });
+
   it('keeps native Twitch emotes untouched when a 7TV resolver is active', () => {
     const resolver = (name: string) => (name === 'Kappa' ? 'https://wrong' : null);
     const ev = parseIrcLine(

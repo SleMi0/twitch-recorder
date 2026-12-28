@@ -138,6 +138,8 @@ export function parseIrcLine(
   }
   const userId = tags['user-id'] || undefined;
   const firstMessage = tags['first-msg'] === '1';
+  const sentAtRaw = Number(tags['tmi-sent-ts']);
+  const sentAt = Number.isFinite(sentAtRaw) && sentAtRaw > 0 ? sentAtRaw : undefined;
   return {
     type: 'message',
     message: {
@@ -149,6 +151,7 @@ export function parseIrcLine(
       ...(badges.length ? { badges } : {}),
       ...(firstMessage ? { firstMessage: true } : {}),
       ...(userId ? { userId } : {}),
+      ...(sentAt !== undefined ? { sentAt } : {}),
     },
   };
 }

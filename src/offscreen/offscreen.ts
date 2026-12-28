@@ -1,6 +1,6 @@
 import { IrcChatClient } from '../chat/irc';
 import { fetch7tvEmotes } from '../chat/sevenTv';
-import { ChatSyncQueue, estimateChatDelaySeconds } from '../chat/syncQueue';
+import { ChatSyncClock, ChatSyncQueue } from '../chat/syncQueue';
 import { SevenTvCosmeticsService, type CosmeticStyle } from '../chat/cosmetics';
 import { fetchTwitchBadges, resolveBadge } from '../chat/twitchBadges';
 import { drawCompositedFrame } from '../recorder/compositor';
@@ -133,6 +133,7 @@ interface Session {
   hls: HlsInstance | null;
   irc: IrcChatClient | null;
   pendingChat: ChatSyncQueue | null;
+  chatClock: ChatSyncClock | null;
   audioDest: MediaStreamAudioDestinationNode | null;
   writeChain: Promise<void>;
   writeError: unknown;
@@ -297,6 +298,23 @@ function resolveSevenTvCosmetics(session: Session, message: ChatMessage): void {
   }
 }
 
+function releasePendingChat(session: Session, now: number): void {
+  const queue = session.pendingChat;
+  if (!queue || !session.hls) return;
+  const wall = session.chatClock?.update({
+    playingDate: session.hls.playingDate ?? null,
+    currentTime: videoEl.currentTime,
+    latency: session.hls.latency,
+    nowMs: now,
+  });
+  if (wall === null || wall === undefined) return;
+  const released = queue.release(wall, now);
+  if (released.length === 0) return;
+  for (const message of released) buffer.push(message);
+  session.chatActive = true;
+  session.layoutCache.invalidate();
+}
+
 function drawTick(session: Session): void {
   try {
     if (!session.cfg) return;
@@ -311,15 +329,10 @@ function drawTick(session: Session): void {
     }
     // Canvas resolution is fixed for the whole recording so the chat overlay
     // keeps exactly the same size even if the source video changes size.
-    if (session.placementMode === 'auto') analyzeOverlayPlacement(session, now);
-    if (session.pendingChat) {
-      const released = session.pendingChat.release(videoEl.currentTime, Date.now());
-      if (released.length > 0) {
-        for (const message of released) buffer.push(message);
-        session.chatActive = true;
-        session.layoutCache.invalidate();
-      }
+    if (session.placementMode === 'auto' && session.phase === 'recording') {
+      analyzeOverlayPlacement(session, now);
     }
+    releasePendingChat(session, now);
     const cfg = session.cfg;
     const measure = (text: string, fontSize: number): number => {
       context.font = overlayFont(fontSize);
@@ -469,6 +482,7 @@ async function startSession(msg: OffscreenStartMessage): Promise<OkResponse> {
     hls: null,
     irc: null,
     pendingChat: null,
+    chatClock: null,
     audioDest: null,
     writeChain: Promise.resolve(),
     writeError: null,
@@ -606,7 +620,8 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     chatActive: false,
     hls: null,
     irc: null,
-    pendingChat: new ChatSyncQueue(CHAT_BUFFER_LIMIT),
+    pendingChat: new ChatSyncQueue(),
+    chatClock: new ChatSyncClock(),
     audioDest: null,
     writeChain: Promise.resolve(),
     writeError: null,
@@ -631,7 +646,7 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
     mediaSource.connect(dest);
 
     const { default: Hls } = await import('hls.js');
-    const hls = new Hls({ enableWorker: false, lowLatencyMode: false });
+    const hls = new Hls({ enableWorker: false, lowLatencyMode: false, liveSyncDuration: 6 });
     session.hls = hls;
 
     await new Promise<void>((resolve, reject) => {
@@ -738,8 +753,11 @@ async function startHlsSession(msg: OffscreenStartHlsMessage): Promise<OkRespons
         if (current === session && session.phase === 'recording') {
           // IRC is near real-time while HLS playback is delayed: hold the
           // message until the recorded video timeline reaches its live moment.
-          const delay = estimateChatDelaySeconds(session.hls ?? {}, Date.now());
-          session.pendingChat?.enqueue(message, videoEl.currentTime, delay);
+          const sentAt =
+            typeof message.sentAt === 'number' && Number.isFinite(message.sentAt)
+              ? message.sentAt
+              : Date.now();
+          session.pendingChat?.enqueue(message, sentAt);
           resolveSevenTvCosmetics(session, message);
         }
       },
@@ -790,6 +808,20 @@ async function finalizeSession(session: Session, notifyTrackEnded: boolean): Pro
   }
   if (session.phase !== 'recording') return;
   session.phase = 'finalizing';
+
+  // Flush due chat messages and draw one final frame before stopping the
+  // recorder so the end of the stream keeps its overlay.
+  if (session.drawTimer !== null) {
+    clearInterval(session.drawTimer);
+    session.drawTimer = null;
+  }
+  if (session.mode === 'hls') {
+    try {
+      drawTick(session);
+    } catch {
+      // Best-effort final overlay frame.
+    }
+  }
 
   if (notifyTrackEnded) {
     void chrome.runtime
