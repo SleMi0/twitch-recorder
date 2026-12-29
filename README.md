@@ -5,11 +5,14 @@
 
 ## Скриншоты
 
-**Popup расширения** — запуск записи, фоновая запись без вкладки и автозапись по нику:
+**Popup расширения** — слева: запуск записи, фоновая запись без вкладки и автозапись по нику; справа: идёт запись с таймером и кнопкой остановки:
 
-<img src="docs/screenshots/popup.png" width="360" alt="Popup Twitch Recorder">
+<p>
+  <img src="docs/screenshots/popup.png" width="340" alt="Popup Twitch Recorder">
+  <img src="docs/screenshots/popup-recording.png" width="340" alt="Popup во время записи">
+</p>
 
-**Плеер записей** — превью таймлайна, плейлист, горячие клавиши:
+**Плеер записей** — запись `paverpapa` с чатом, превью таймлайна, плейлист и горячие клавиши:
 
 ![Плеер записей](docs/screenshots/player.png)
 
@@ -17,7 +20,11 @@
 
 ![Быстрая перепаковка в MP4](docs/screenshots/converter.png)
 
-**Оверлей чата в записи** — цвета ников, бейджи, эмодзи Twitch и 7TV:
+**Кадр готовой записи** — игра и вожжённый чат (1920×1080, фрагмент записи `paverpapa`):
+
+![Кадр готовой записи](docs/screenshots/recording-frame.png)
+
+**Оверлей чата в записи** — цвета ников, бейджи, эмодзи Twitch и 7TV (крупный фрагмент):
 
 <img src="docs/screenshots/chat-overlay.png" width="720" alt="Оверлей чата в записи">
 
