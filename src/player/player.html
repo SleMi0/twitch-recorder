@@ -15,7 +15,7 @@
           <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5" />
           <path d="M4 16.5V18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1.5" />
         </svg>
-        <span>Отпустите файлы, чтобы открыть в плеере</span>
+        <span>Отпустите файлы, чтобы добавить запись</span>
       </div>
     </div>
     <div class="toast" id="toast" role="alert" hidden></div>
@@ -28,9 +28,17 @@
           </div>
           <div class="brand-copy">
             <span class="eyebrow">Twitch Recorder</span>
-            <h1>Плеер записей</h1>
+            <h1 id="page-title">Плеер записей</h1>
           </div>
         </div>
+        <nav class="app-tabs" role="tablist" aria-label="Разделы">
+          <button class="app-tab is-active" id="tab-player" type="button" role="tab" aria-selected="true" aria-controls="view-player">
+            Плеер записей
+          </button>
+          <button class="app-tab" id="tab-mp4" type="button" role="tab" aria-selected="false" aria-controls="view-converter" tabindex="-1">
+            Быстрая перепаковка в MP4
+          </button>
+        </nav>
         <div class="topbar-actions">
           <span class="local-pill">Локально · ничего не загружается в сеть</span>
           <button class="btn btn-primary" id="open-files" type="button">
@@ -45,7 +53,7 @@
         </div>
       </header>
 
-      <main class="workspace">
+      <main class="workspace" id="view-player" role="tabpanel" aria-labelledby="tab-player">
         <section class="stage-card" aria-label="Плеер">
           <div class="video-shell" id="video-shell">
             <video id="video" playsinline preload="metadata"></video>
@@ -192,6 +200,83 @@
           <ul class="playlist" id="playlist"></ul>
           <footer class="playlist-foot">Ничего не сохраняется между сессиями</footer>
         </aside>
+      </main>
+
+      <main class="converter-view" id="view-converter" role="tabpanel" aria-labelledby="tab-mp4" hidden>
+        <section class="converter-hero">
+          <div class="converter-hero-copy">
+            <span class="eyebrow">Для монтажа</span>
+            <h2>Быстрая перепаковка в MP4</h2>
+            <p>
+              Видео H.264 копируется без перекодирования — качество не меняется. Звук Opus
+              переводится в AAC 192 кбит/с, чтобы файл открывался в монтажных редакторах.
+              Всё происходит локально: записи не загружаются в сеть.
+            </p>
+            <div class="converter-tags">
+              <span class="chip">Видео без потери качества</span>
+              <span class="chip">AAC 192 кбит/с для редакторов</span>
+              <span class="chip">Локально</span>
+            </div>
+          </div>
+          <div class="converter-hero-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="5" width="12" height="14" rx="3" />
+              <path d="m15 10 6-3v10l-6-3" />
+              <path d="M7 12h4m0 0-1.5-1.5M11 12l-1.5 1.5" />
+            </svg>
+          </div>
+        </section>
+
+        <p class="converter-support" id="converter-support" hidden></p>
+
+        <section class="converter-card" aria-label="Записи для перепаковки">
+          <header class="converter-head">
+            <div>
+              <span class="eyebrow">Очередь</span>
+              <h2>Записи</h2>
+            </div>
+            <div class="converter-head-actions">
+              <span class="count-chip" id="converter-count">0</span>
+              <button class="btn btn-primary" id="converter-add" type="button">
+                <span class="btn-label">Выбрать .webm</span>
+                <span class="btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7Z" />
+                    <path d="M12 11v5m0 0-2-2m2 2 2-2" />
+                  </svg>
+                </span>
+              </button>
+            </div>
+          </header>
+
+          <div class="converter-empty" id="converter-empty">
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="5" width="12" height="14" rx="3" />
+                <path d="m15 10 6-3v10l-6-3" />
+                <path d="M7 12h4m0 0-1.5-1.5M11 12l-1.5 1.5" />
+              </svg>
+            </div>
+            <h3>Добавьте запись для перепаковки</h3>
+            <p>
+              Перетащите <strong>.webm</strong> или <strong>.mkv</strong> в окно — или выберите файлы.
+              Записи, уже открытые в плеере, появятся здесь автоматически.
+            </p>
+            <button class="btn btn-primary" id="converter-empty-open" type="button">
+              <span class="btn-label">Выбрать файлы</span>
+              <span class="btn-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 5v14m0 0 5-5m-5 5-5-5" />
+                </svg>
+              </span>
+            </button>
+          </div>
+
+          <ul class="converter-list" id="converter-list" hidden></ul>
+          <footer class="converter-foot">
+            Видео H.264 копируется как есть · звук Opus → AAC 192 кбит/с · результат сохраняется локально в .mp4
+          </footer>
+        </section>
       </main>
 
       <input id="file-input" type="file" accept=".webm,.mkv,video/webm,video/x-matroska" multiple hidden />

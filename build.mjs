@@ -26,7 +26,7 @@ await build({
 
 await build({
   ...shared,
-  entryPoints: { content: 'src/content.ts', 'remux-worker': 'src/player/remuxWorker.ts' },
+  entryPoints: { content: 'src/content.ts', 'remux-worker': 'src/player/remuxWorker.ts', 'mp4-worker': 'src/player/mp4Worker.ts' },
   outdir: DIST,
   format: 'iife',
 });
@@ -58,4 +58,4 @@ for (const size of [16, 32, 48, 128]) {
 }
 await cp('src/fonts', `${DIST}/fonts`, { recursive: true });
 
-console.log('Build OK: manifest.json, background.js, content.js, popup.js, popup.html, popup.css, offscreen.js, offscreen.html, player.js, player.html, player.css, remux-worker.js, icons/, fonts/');
+console.log('Build OK: manifest.json, background.js, content.js, popup.js, popup.html, popup.css, offscreen.js, offscreen.html, player.js, player.html, player.css, remux-worker.js, mp4-worker.js, icons/, fonts/');

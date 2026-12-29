@@ -9,6 +9,7 @@ import {
   previewBucketKey,
   type PreviewBucket,
 } from './preview';
+import { initConverter, type ConverterController } from './converter';
 import { createRemuxClient } from './remuxClient';
 import { shortcutAction } from './shortcuts';
 
@@ -35,6 +36,11 @@ const playlistCount = mustGet<HTMLSpanElement>('playlist-count');
 const nowName = mustGet<HTMLSpanElement>('now-name');
 const chipSize = mustGet<HTMLSpanElement>('chip-size');
 const chipResolution = mustGet<HTMLSpanElement>('chip-resolution');
+const viewPlayer = mustGet<HTMLElement>('view-player');
+const viewConverter = mustGet<HTMLElement>('view-converter');
+const tabPlayer = mustGet<HTMLButtonElement>('tab-player');
+const tabMp4 = mustGet<HTMLButtonElement>('tab-mp4');
+const pageTitle = mustGet<HTMLHeadingElement>('page-title');
 
 const seekWrap = mustGet<HTMLDivElement>('seek-wrap');
 const seekEl = mustGet<HTMLInputElement>('seek');
@@ -93,6 +99,8 @@ const PREVIEW_CACHE_MAX = 64;
 const playlist = new Playlist();
 const states = new Map<string, RuntimeState>();
 const remuxFile = createRemuxClient();
+let converter: ConverterController | null = null;
+let activeTab: 'player' | 'mp4' = 'player';
 let playToken = 0;
 let draggingSeek = false;
 let hideTimer: number | null = null;
@@ -350,14 +358,16 @@ function removeEntry(id: string): void {
   if (wasActive) {
     playToken++;
     const next = playlist.active;
-    if (next) {
+    if (next && activeTab === 'player') {
       void playEntry(next);
     } else {
       resetEmpty();
     }
+    converter?.refresh();
     return;
   }
   renderPlaylist();
+  converter?.refresh();
 }
 
 function resetEmpty(): void {
@@ -393,10 +403,11 @@ function addOpenedFiles(files: File[]): void {
   const added = playlist.addFiles(supported);
   if (added.length === 0) return;
   renderPlaylist();
-  if (!hadActive && playlist.active) {
+  if (activeTab === 'player' && !hadActive && playlist.active) {
     void playEntry(playlist.active);
   }
-  showControls();
+  converter?.refresh();
+  if (activeTab === 'player') showControls();
 }
 
 function pickWithInput(): Promise<File[]> {
@@ -832,10 +843,10 @@ previewVideo.addEventListener('error', hideSeekPreview);
 
 // UI auto-hide: any pointer/keyboard activity brings the whole player chrome back.
 window.addEventListener('pointermove', () => {
-  if (playlist.active) showControls();
+  if (playlist.active && activeTab === 'player') showControls();
 });
 window.addEventListener('pointerdown', () => {
-  if (playlist.active) showControls();
+  if (playlist.active && activeTab === 'player') showControls();
 });
 videoShell.addEventListener('pointerleave', scheduleHide);
 videoShell.addEventListener('focusin', showControls);
@@ -859,6 +870,7 @@ window.addEventListener('drop', (event) => {
 
 // Keyboard shortcuts
 window.addEventListener('keydown', (event) => {
+  if (activeTab !== 'player') return;
   if (playlist.items.length > 0) showControls();
   if (event.defaultPrevented) return;
   const action = shortcutAction(event as unknown as Parameters<typeof shortcutAction>[0]);
@@ -925,6 +937,38 @@ window.addEventListener('beforeunload', () => {
   for (const id of [...states.keys()]) discardEntry(id);
 });
 
+function setActiveTab(tab: 'player' | 'mp4'): void {
+  activeTab = tab;
+  const isMp4 = tab === 'mp4';
+  document.body.classList.toggle('tab-mp4', isMp4);
+  tabPlayer.classList.toggle('is-active', !isMp4);
+  tabMp4.classList.toggle('is-active', isMp4);
+  tabPlayer.setAttribute('aria-selected', String(!isMp4));
+  tabMp4.setAttribute('aria-selected', String(isMp4));
+  tabPlayer.tabIndex = isMp4 ? -1 : 0;
+  tabMp4.tabIndex = isMp4 ? 0 : -1;
+  viewPlayer.hidden = isMp4;
+  viewConverter.hidden = !isMp4;
+  pageTitle.textContent = isMp4 ? 'Перепаковка в MP4' : 'Плеер записей';
+  document.title = isMp4 ? 'Перепаковка в MP4 — Twitch Recorder' : 'Плеер записей — Twitch Recorder';
+  if (isMp4) {
+    video.pause();
+    hideSeekPreview();
+  } else if (playlist.active && !video.getAttribute('src')) {
+    void playEntry(playlist.active);
+  }
+  try {
+    const nextUrl = `${location.pathname}${location.search}${isMp4 ? '#mp4' : ''}`;
+    if (location.hash !== (isMp4 ? '#mp4' : '')) history.replaceState(null, '', nextUrl);
+  } catch {
+    // history may be unavailable in some embedded contexts
+  }
+  converter?.refresh();
+}
+
+tabPlayer.addEventListener('click', () => setActiveTab('player'));
+tabMp4.addEventListener('click', () => setActiveTab('mp4'));
+
 // Initial state
 video.volume = 1;
 video.muted = false;
@@ -932,3 +976,17 @@ previewVideo.muted = true;
 updateVolumeUi();
 renderPlaylist();
 resetEmpty();
+converter = initConverter({
+  getFiles: () =>
+    playlist.items.map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      size: entry.size,
+      file: entry.file,
+      durationMs: states.get(entry.id)?.prepared?.durationMs,
+    })),
+  onPickFiles: () => void openFilePicker(),
+  onRemoveFile: (id) => removeEntry(id),
+  onToast: (message) => showToast(message),
+});
+if (location.hash === '#mp4') setActiveTab('mp4');
